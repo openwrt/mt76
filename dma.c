@@ -533,8 +533,10 @@ mt76_dma_get_buf(struct mt76_dev *dev, struct mt76_queue *q, int idx,
 
 	if (mt76_queue_is_wed_rx(q)) {
 		u32 token = FIELD_GET(MT_DMA_CTL_TOKEN, buf1);
-		struct mt76_txwi_cache *t = mt76_rx_token_release(dev, token);
+		u32 addr = le32_to_cpu(desc->buf0);
+		struct mt76_txwi_cache *t;
 
+		t = mt76_rx_token_release_addr(dev, token, addr);
 		if (!t)
 			return NULL;
 
