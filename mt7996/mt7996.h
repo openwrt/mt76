@@ -350,6 +350,8 @@ struct mt7996_sta {
 	struct mt7996_sta_ba ba_tx[IEEE80211_NUM_TIDS];
 	struct mt7996_sta_ba ba_rx[IEEE80211_NUM_TIDS];
 
+	struct ieee80211_neg_ttlm neg_ttlm;
+
 	struct mt7996_vif *vif;
 };
 
@@ -395,6 +397,7 @@ struct mt7996_vif {
 	/* the firmware ends a mapping by the TSF of the BSS of its request */
 	u64 attlm_end_tsf;
 	u8 attlm_ref_link;
+	bool attlm_ttlm_resend;
 	bool attlm_cancelled;
 	/* the firmware copies the index of the newest request into each
 	 * event, and the events of a request come before its response is read
@@ -584,6 +587,7 @@ struct mt7996_dev {
 	struct work_struct dump_work;
 	struct work_struct reset_work;
 	struct work_struct reconf_work;
+	struct work_struct attlm_end_work;
 	wait_queue_head_t reset_wait;
 	struct {
 		u32 state;
@@ -909,6 +913,10 @@ int mt7996_mcu_add_sta(struct mt7996_dev *dev,
 		       struct mt7996_vif_link *link,
 		       struct mt7996_sta_link *msta_link,
 		       int conn_state, bool newly);
+int mt7996_mcu_peer_mld_ttlm_req(struct mt7996_dev *dev,
+				 struct ieee80211_vif *vif,
+				 struct ieee80211_sta *sta,
+				 const struct ieee80211_neg_ttlm *ttlm);
 int mt7996_mcu_set_peer_mld(struct mt7996_dev *dev, struct ieee80211_vif *vif,
 			    struct ieee80211_sta *sta);
 int mt7996_mcu_teardown_mld_sta(struct mt7996_dev *dev,
@@ -1022,6 +1030,7 @@ int mt7996_mcu_mld_reconf_stop_link(struct mt7996_dev *dev,
 				    struct ieee80211_vif *vif,
 				    u16 removed_links);
 void mt7996_mcu_mld_reconf_work(struct work_struct *work);
+void mt7996_mcu_mld_attlm_end_work(struct work_struct *work);
 enum hrtimer_restart mt7996_mcu_mld_reconf_tbtt(struct hrtimer *timer);
 enum hrtimer_restart mt7996_mcu_mld_reconf_window(struct hrtimer *timer);
 int mt7996_mcu_mld_link_oper(struct mt7996_dev *dev,
@@ -1121,6 +1130,7 @@ void mt7996_mac_reset_counters(struct mt7996_phy *phy);
 void mt7996_mac_cca_stats_reset(struct mt7996_phy *phy);
 void mt7996_mac_enable_nf(struct mt7996_dev *dev, u8 band);
 struct mt76_wcid *mt7996_get_tx_wcid(struct mt76_wcid *wcid);
+u8 mt7996_sta_tx_enabled_link_get(struct mt7996_sta *msta, u8 link_id, u8 ac);
 void mt7996_mac_write_txwi(struct mt7996_dev *dev, __le32 *txwi,
 			   struct sk_buff *skb, struct mt76_wcid *wcid,
 			   struct ieee80211_key_conf *key, int pid,

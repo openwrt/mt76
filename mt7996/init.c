@@ -91,6 +91,8 @@ static const struct wiphy_iftype_ext_capab iftypes_ext_capa[] = {
 		.extended_capabilities_len = sizeof(if_types_ext_capa_ap),
 		.eml_capabilities = IEEE80211_EML_CAP_EMLSR_SUPP,
 		.mld_capa_and_ops =
+			FIELD_PREP_CONST(IEEE80211_MLD_CAP_OP_TID_TO_LINK_MAP_NEG_SUPP,
+					 IEEE80211_MLD_CAP_OP_TID_TO_LINK_MAP_NEG_SUPP_SAME) |
 			FIELD_PREP_CONST(IEEE80211_MLD_CAP_OP_MAX_SIMUL_LINKS,
 					 MT7996_MAX_RADIOS - 1),
 	}, {
@@ -532,6 +534,7 @@ mt7996_init_wiphy(struct ieee80211_hw *hw, struct mtk_wed_device *wed)
 	wiphy_ext_feature_set(wiphy, NL80211_EXT_FEATURE_SCS);
 	wiphy_ext_feature_set(wiphy, NL80211_EXT_FEATURE_MSCS);
 	wiphy_ext_feature_set(wiphy, NL80211_EXT_FEATURE_BEACON_CRIT_UPDATE);
+	wiphy_ext_feature_set(wiphy, NL80211_EXT_FEATURE_AP_NEG_TTLM);
 	wiphy_ext_feature_set(wiphy,
 			      NL80211_EXT_FEATURE_AP_REMOVAL_TIMER_OFFLOAD);
 
@@ -1298,6 +1301,7 @@ static void mt7996_stop_hardware(struct mt7996_dev *dev)
 	mt7996_dma_rx_napi_disable(dev);
 	mt7996_mcu_exit(dev);
 	cancel_work_sync(&dev->reconf_work);
+	cancel_work_sync(&dev->attlm_end_work);
 	mt7996_tx_token_put(dev);
 	mt7996_dma_cleanup(dev);
 	if (mt7996_has_hwrro(dev) &&
@@ -1814,6 +1818,7 @@ int mt7996_register_device(struct mt7996_dev *dev)
 	INIT_WORK(&dev->reset_work, mt7996_mac_reset_work);
 	INIT_WORK(&dev->dump_work, mt7996_mac_dump_work);
 	INIT_WORK(&dev->reconf_work, mt7996_mcu_mld_reconf_work);
+	INIT_WORK(&dev->attlm_end_work, mt7996_mcu_mld_attlm_end_work);
 	mutex_init(&dev->dump_mutex);
 	dev->vow_atf_en = true;
 

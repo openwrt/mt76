@@ -2025,6 +2025,10 @@ mt7996_mac_sta_event(struct mt7996_dev *dev, struct ieee80211_vif *vif,
 	switch (ev) {
 	case MT76_STA_EVENT_ASSOC:
 		msta->conn_state = CONN_STATE_CONNECT;
+		/* the firmware of a hardware restart lost the mapping */
+		if (sta->mlo && msta->neg_ttlm.valid)
+			mt7996_mcu_peer_mld_ttlm_req(dev, vif, sta,
+						     &msta->neg_ttlm);
 		break;
 	case MT76_STA_EVENT_AUTHORIZE:
 		msta->conn_state = CONN_STATE_PORT_SECURE;
@@ -2032,6 +2036,7 @@ mt7996_mac_sta_event(struct mt7996_dev *dev, struct ieee80211_vif *vif,
 	case MT76_STA_EVENT_DISASSOC:
 		msta->conn_state = CONN_STATE_DISCONNECT;
 		msta->peer_mld_links = 0;
+		WRITE_ONCE(msta->neg_ttlm.valid, false);
 		mt7996_mac_sta_clear_connected(dev, msta);
 		break;
 	}
@@ -2484,8 +2489,12 @@ static void mt7996_tx(struct ieee80211_hw *hw,
 	/* Use primary link_id if the value from mac80211 is set to
 	 * IEEE80211_LINK_UNSPECIFIED.
 	 */
-	if (link_id == IEEE80211_LINK_UNSPECIFIED)
+	if (link_id == IEEE80211_LINK_UNSPECIFIED) {
 		link_id = deflink_id;
+		if (msta)
+			link_id = mt7996_sta_tx_enabled_link_get(msta, link_id,
+								 skb_get_queue_mapping(skb));
+	}
 
 	if (vif && ieee80211_vif_is_mld(vif) &&
 	    !(info->flags & IEEE80211_TX_CTL_HW_80211_ENCAP)) {
@@ -3884,6 +3893,59 @@ mt7996_adv_ttlm_cancel(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 	mt7996_mcu_mld_adv_ttlm_cancel(mt7996_hw_dev(hw), vif, cookie);
 }
 
+/* A per-TID pause has no pause reason, so the next pause or resume of the
+ * station replaces it. Support value 1 holds for both directions.
+ */
+static bool
+mt7996_ttlm_map_uniform(const u16 *map, u16 valid_links)
+{
+	u16 links = map[0] & valid_links;
+	int tid;
+
+	for (tid = 1; tid < IEEE80211_TTLM_NUM_TIDS; tid++)
+		if ((map[tid] & valid_links) != links)
+			return false;
+
+	return true;
+}
+
+static bool
+mt7996_sta_ttlm_links_uniform(struct ieee80211_sta *sta,
+			      const struct ieee80211_neg_ttlm *ttlm)
+{
+	return mt7996_ttlm_map_uniform(ttlm->downlink, sta->valid_links) &&
+	       mt7996_ttlm_map_uniform(ttlm->uplink, sta->valid_links);
+}
+
+static int
+mt7996_set_sta_ttlm(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
+		    struct ieee80211_sta *sta,
+		    const struct ieee80211_neg_ttlm *ttlm)
+{
+	struct mt7996_sta *msta = (struct mt7996_sta *)sta->drv_priv;
+	struct mt7996_dev *dev = mt7996_hw_dev(hw);
+	int ret, tid;
+
+	if (!mt7996_sta_ttlm_links_uniform(sta, ttlm))
+		return -EOPNOTSUPP;
+
+	mutex_lock(&dev->mt76.mutex);
+	ret = mt7996_mcu_peer_mld_ttlm_req(dev, vif, sta, ttlm);
+	if (ret)
+		goto out;
+
+	for (tid = 0; tid < IEEE80211_TTLM_NUM_TIDS; tid++) {
+		WRITE_ONCE(msta->neg_ttlm.downlink[tid], ttlm->downlink[tid]);
+		WRITE_ONCE(msta->neg_ttlm.uplink[tid], ttlm->uplink[tid]);
+	}
+	WRITE_ONCE(msta->neg_ttlm.valid, ttlm->valid);
+
+out:
+	mutex_unlock(&dev->mt76.mutex);
+
+	return ret;
+}
+
 const struct ieee80211_ops mt7996_ops = {
 	.add_chanctx = mt76_add_chanctx,
 	.remove_chanctx = mt76_remove_chanctx,
@@ -3952,4 +4014,5 @@ const struct ieee80211_ops mt7996_ops = {
 	.set_eml_op_mode = mt7996_set_eml_op_mode,
 	.adv_ttlm_request = mt7996_adv_ttlm_request,
 	.adv_ttlm_cancel = mt7996_adv_ttlm_cancel,
+	.set_sta_ttlm = mt7996_set_sta_ttlm,
 };

@@ -939,6 +939,9 @@ struct mt76_wcid *mt7996_get_tx_wcid(struct mt76_wcid *wcid)
 	return wcid;
 }
 
+/* the firmware applies a negotiated TTLM to the queue of the TID parity
+ * (see mt7996_ttlm_queue_tid)
+ */
 static struct mt76_wcid *
 mt7996_sta_tx_tid_wcid(struct mt7996_sta *msta, struct mt76_wcid *wcid,
 		       u8 tid)
@@ -956,6 +959,97 @@ mt7996_sta_tx_tid_wcid(struct mt7996_sta *msta, struct mt76_wcid *wcid,
 		return &msta_link->wcid;
 
 	return wcid;
+}
+
+static u16
+mt7996_sta_tx_usable_links(struct mt7996_sta *msta, unsigned long candidates)
+{
+	unsigned int i;
+	u16 links = 0;
+
+	for_each_set_bit(i, &candidates, IEEE80211_MLD_MAX_NUM_LINKS) {
+		struct mt7996_sta_link *msta_link = mt7996_sta_link(msta, i);
+
+		if (!msta_link || !msta_link->wcid.link_valid ||
+		    (msta->tx_released_links & BIT(i)))
+			continue;
+
+		links |= BIT(i);
+	}
+
+	return links;
+}
+
+static u16
+mt7996_sta_tx_pair_links(struct mt7996_sta *msta)
+{
+	return mt7996_sta_tx_usable_links(msta,
+					  BIT(mt7996_sta_tx_primary_get(msta)) |
+					  BIT(mt7996_sta_tx_secondary_get(msta)));
+}
+
+/* Under a negotiated TTLM the firmware pauses, on the band of each link and
+ * by the downlink map alone, the queue of each AC and WLAN index of the MLD
+ * pair by one TID: the primary by the even TID of the AC, the secondary by
+ * the odd one. Where primary and secondary are one index, the higher TID of
+ * the AC sets the queue.
+ */
+static const u8 mt7996_ttlm_queue_tid[3][IEEE80211_NUM_ACS] = {
+	[0] = { 6, 4, 0, 2 },
+	[1] = { 7, 5, 3, 1 },
+	[2] = { 7, 5, 3, 2 },
+};
+
+static bool
+mt7996_sta_tx_queue_open(struct mt7996_sta *msta, u8 link_id, u8 ac)
+{
+	u8 secondary = mt7996_sta_tx_secondary_get(msta);
+	u8 primary = mt7996_sta_tx_primary_get(msta);
+	u8 queue = 0;
+
+	if (secondary == primary)
+		queue = 2;
+	else if (link_id == secondary)
+		queue = 1;
+
+	return READ_ONCE(msta->neg_ttlm.downlink[mt7996_ttlm_queue_tid[queue][ac]]) &
+	       BIT(link_id);
+}
+
+/* mac80211 gives the management and Null frames that it builds for an MLO
+ * station no link, and hostapd names none for the EAPOL frames of an
+ * authorised MLO station without OCV. They may go on any link whose band
+ * serves their queue; a frame with MT_TXD5_FL waits on a paused one, and
+ * mt7996_get_tx_wcid() keeps its WLAN index in the firmware pair.
+ */
+u8 mt7996_sta_tx_enabled_link_get(struct mt7996_sta *msta, u8 link_id, u8 ac)
+{
+	u8 secondary = mt7996_sta_tx_secondary_get(msta);
+	u8 primary = mt7996_sta_tx_primary_get(msta);
+	unsigned long links;
+	unsigned int i;
+	u16 pair;
+
+	if (!READ_ONCE(msta->neg_ttlm.valid) ||
+	    mt7996_sta_tx_queue_open(msta, link_id, ac))
+		return link_id;
+
+	pair = mt7996_sta_tx_pair_links(msta);
+	if ((pair & BIT(primary)) && mt7996_sta_tx_queue_open(msta, primary, ac))
+		return primary;
+
+	if ((pair & BIT(secondary)) &&
+	    mt7996_sta_tx_queue_open(msta, secondary, ac))
+		return secondary;
+
+	links = mt7996_sta_tx_usable_links(msta,
+					   GENMASK(IEEE80211_MLD_MAX_NUM_LINKS - 1, 0) &
+					   ~pair);
+	for_each_set_bit(i, &links, IEEE80211_MLD_MAX_NUM_LINKS)
+		if (mt7996_sta_tx_queue_open(msta, i, ac))
+			return i;
+
+	return link_id;
 }
 
 void mt7996_mac_write_txwi(struct mt7996_dev *dev, __le32 *txwi,
@@ -1144,6 +1238,10 @@ int mt7996_tx_prepare_skb(struct mt76_dev *mdev, void *txwi_ptr,
 	    likely(tx_info->skb->protocol != cpu_to_be16(ETH_P_PAE))) {
 		tid = tx_info->skb->priority & IEEE80211_QOS_CTL_TID_MASK;
 		link_id = (tid % 2) ? msta->seclink_id : msta->deflink_id;
+	} else if (link_id == IEEE80211_LINK_UNSPECIFIED && msta && !is_8023 &&
+		   tx_info->skb->protocol == cpu_to_be16(ETH_P_PAE)) {
+		link_id = mt7996_sta_tx_enabled_link_get(msta, wcid->link_id,
+							 skb_get_queue_mapping(tx_info->skb));
 	}
 
 	/* non-MLD frames are LINK_UNSPECIFIED; use the wcid's own link */

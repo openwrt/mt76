@@ -1198,8 +1198,15 @@ mt7996_mcu_mld_attlm_step(struct mt7996_dev *dev, struct ieee80211_vif *vif,
 	if (cmd == NL80211_CMD_ADV_TTLM_ENDED) {
 		event.cookie = mt7996_mcu_mld_attlm_cookie_take(mvif);
 		mvif->attlm_end_boottime = 0;
+		mvif->attlm_ttlm_resend = true;
 	}
 	spin_unlock_bh(&dev->mt76.lock);
+
+	/* the end of the mapping in the firmware also lifts the pause of a
+	 * negotiated mapping on the links it disabled
+	 */
+	if (cmd == NL80211_CMD_ADV_TTLM_ENDED)
+		queue_work(system_highpri_wq, &dev->attlm_end_work);
 
 	/* a cancelled mapping runs on in the firmware until its end, which
 	 * cfg80211 still waits for
@@ -1264,6 +1271,25 @@ mt7996_mcu_mld_attlm_timeout(struct mt7996_dev *dev, const u8 *mld_addr,
 						   mt7996_mcu_mld_attlm_notify, &data);
 }
 
+struct mt7996_mld_attlm_end_data {
+	struct mt7996_dev *dev;
+	struct ieee80211_vif *vif;
+};
+
+static void
+mt7996_mcu_mld_attlm_end_sta_iter(void *priv, struct ieee80211_sta *sta)
+{
+	struct mt7996_sta *msta = (struct mt7996_sta *)sta->drv_priv;
+	struct mt7996_mld_attlm_end_data *data = priv;
+
+	if (msta->vif != (struct mt7996_vif *)data->vif->drv_priv ||
+	    !sta->mlo || !msta->neg_ttlm.valid)
+		return;
+
+	mt7996_mcu_peer_mld_ttlm_req(data->dev, data->vif, sta,
+				     &msta->neg_ttlm);
+}
+
 /* the time to the end of the mapping in the firmware, in ns; a link with no
  * channel has no TSF to read, so its end falls back to the boot time
  */
@@ -1290,6 +1316,42 @@ mt7996_mcu_mld_attlm_end_rest(struct mt7996_dev *dev, struct ieee80211_vif *vif)
 		       NSEC_PER_USEC;
 
 	return (s64)(end - ktime_get_boottime_ns());
+}
+
+void mt7996_mcu_mld_attlm_end_work(struct work_struct *work)
+{
+	struct mt7996_dev *dev = container_of(work, struct mt7996_dev,
+					      attlm_end_work);
+	struct mt7996_mld_attlm_end_data data = {
+		.dev = dev,
+	};
+	struct ieee80211_hw *hw = mt76_hw(dev);
+	struct ieee80211_vif *vif;
+
+	wiphy_lock(hw->wiphy);
+	for_each_active_interface(vif, hw) {
+		struct mt7996_vif *mvif = (struct mt7996_vif *)vif->drv_priv;
+		bool resend;
+
+		if (vif->type != NL80211_IFTYPE_AP || !ieee80211_vif_is_mld(vif))
+			continue;
+
+		spin_lock_bh(&dev->mt76.lock);
+		resend = mvif->attlm_ttlm_resend;
+		mvif->attlm_ttlm_resend = false;
+		spin_unlock_bh(&dev->mt76.lock);
+
+		if (!resend)
+			continue;
+
+		data.vif = vif;
+		mutex_lock(&dev->mt76.mutex);
+		ieee80211_iterate_stations_mtx(hw,
+					       mt7996_mcu_mld_attlm_end_sta_iter,
+					       &data);
+		mutex_unlock(&dev->mt76.mutex);
+	}
+	wiphy_unlock(hw->wiphy);
 }
 
 struct mt7996_mld_reconf_data {
@@ -4064,6 +4126,51 @@ static u32 mt7996_mcu_peer_mld_amsdu_len(u16 max_amsdu_len)
 	default:
 		return IEEE80211_VHT_CAP_MAX_MPDU_LENGTH_3895;
 	}
+}
+
+int mt7996_mcu_peer_mld_ttlm_req(struct mt7996_dev *dev,
+				 struct ieee80211_vif *vif,
+				 struct ieee80211_sta *sta,
+				 const struct ieee80211_neg_ttlm *ttlm)
+{
+	struct peer_mld_req_hdr hdr = { .fw_mld_idx = cpu_to_le16(0xff) };
+	struct mt7996_sta *msta = (struct mt7996_sta *)sta->drv_priv;
+	unsigned long links = mt7996_mac_sta_links(dev, vif, sta);
+	struct mt7996_sta_link *msta_link;
+	struct peer_mld_ttlm_req *req;
+	unsigned int link_id, tid;
+	struct sk_buff *skb;
+	struct tlv *tlv;
+
+	memcpy(hdr.peer_mld_addr, sta->addr, ETH_ALEN);
+
+	skb = mt76_mcu_msg_alloc(&dev->mt76, NULL, sizeof(hdr) + sizeof(*req));
+	if (!skb)
+		return -ENOMEM;
+
+	skb_put_data(skb, &hdr, sizeof(hdr));
+	tlv = mt7996_mcu_add_uni_tlv(skb, UNI_CMD_PEER_MLD_TTLM_REQ,
+				     sizeof(*req));
+	req = (struct peer_mld_ttlm_req *)tlv;
+	memcpy(req->mld_addr, vif->addr, ETH_ALEN);
+
+	for_each_set_bit(link_id, &links, IEEE80211_MLD_MAX_NUM_LINKS) {
+		msta_link = mt7996_sta_link_protected(dev, msta, link_id);
+		if (!msta_link)
+			continue;
+
+		req->enabled_link_bitmap |= cpu_to_le16(BIT(link_id));
+		req->link_to_wcid[link_id] = cpu_to_le16(msta_link->wcid.idx);
+		for (tid = 0; tid < IEEE80211_TTLM_NUM_TIDS; tid++) {
+			if (ttlm->downlink[tid] & BIT(link_id))
+				req->dl_tid_map[link_id] |= BIT(tid);
+			if (ttlm->uplink[tid] & BIT(link_id))
+				req->ul_tid_map[link_id] |= BIT(tid);
+		}
+	}
+
+	return mt76_mcu_skb_send_msg(&dev->mt76, skb,
+				     MCU_WM_UNI_CMD(PEER_MLD), true);
 }
 
 int mt7996_mcu_set_peer_mld(struct mt7996_dev *dev, struct ieee80211_vif *vif,
