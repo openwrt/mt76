@@ -465,6 +465,12 @@ struct mt792x_dev {
 		struct delayed_work work;
 		bool enabled;
 	} perf;
+
+	struct {
+		bool enabled;	/* FW reports vefuse capability (unconditional) */
+		bool present;	/* a vefuse region was found in the FW image */
+		u16 size;
+	} vefuse_cap;
 };
 
 static inline bool
