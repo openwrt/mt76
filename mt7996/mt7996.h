@@ -362,6 +362,16 @@ struct mt7996_vif_link {
 	u8 bmc_bssid[ETH_ALEN];
 	bool bmc_sta_added;
 	bool csa_bcn_uploaded;
+	bool bcn_cntdwn;
+
+	/* critical update of the last template that the firmware accepted,
+	 * under mt76_dev.lock
+	 */
+	u32 crit_update_id;
+	unsigned long crit_update_time;
+	bool crit_update_active;
+	bool crit_update_pending;
+	bool crit_update_ambiguous;
 };
 
 struct mt7996_vif_link_info {

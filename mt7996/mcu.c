@@ -1078,6 +1078,84 @@ mt7996_mcu_rx_ps_sync(struct mt7996_dev *dev, struct sk_buff *skb)
 	}
 }
 
+struct mt7996_crit_update_data {
+	struct mt7996_dev *dev;
+	u8 bss_idx;
+};
+
+/* The event does not name the template, so it belongs to the last template
+ * that the firmware accepted. An event while the firmware takes a template of
+ * a new critical update can belong to either.
+ */
+static void
+mt7996_mcu_link_crit_update_done(struct mt7996_dev *dev,
+				 struct ieee80211_vif *vif,
+				 struct mt7996_vif_link *link,
+				 unsigned int link_id)
+{
+	bool pending;
+	u32 id;
+
+	spin_lock_bh(&dev->mt76.lock);
+	pending = link->crit_update_pending;
+	if (pending)
+		link->crit_update_ambiguous = true;
+	id = link->crit_update_id;
+	spin_unlock_bh(&dev->mt76.lock);
+
+	if (!pending)
+		ieee80211_crit_update_done(vif, link_id, id);
+}
+
+static void
+mt7996_mcu_crit_update_done(void *priv, u8 *mac, struct ieee80211_vif *vif)
+{
+	struct mt7996_vif *mvif = (struct mt7996_vif *)vif->drv_priv;
+	unsigned long valid_links = vif->valid_links ?: BIT(0);
+	struct mt7996_crit_update_data *data = priv;
+	unsigned int link_id;
+
+	if (vif->type != NL80211_IFTYPE_AP)
+		return;
+
+	for_each_set_bit(link_id, &valid_links, IEEE80211_MLD_MAX_NUM_LINKS) {
+		struct mt76_vif_link *mlink =
+			rcu_dereference(mvif->mt76.link[link_id]);
+		struct mt7996_vif_link *link;
+
+		if (!mlink || mlink->idx != data->bss_idx)
+			continue;
+
+		link = container_of(mlink, struct mt7996_vif_link, mt76);
+		mt7996_mcu_link_crit_update_done(data->dev, vif, link, link_id);
+		return;
+	}
+}
+
+static void
+mt7996_mcu_rx_bss_event(struct mt7996_dev *dev, struct sk_buff *skb)
+{
+	struct mt7996_mcu_bss_event *event = (void *)skb->data;
+	struct tlv *tlv = (struct tlv *)event->buf;
+	struct mt7996_crit_update_data data = {
+		.dev = dev,
+	};
+
+	if (skb->len < sizeof(*event) + sizeof(*tlv))
+		return;
+
+	switch (le16_to_cpu(tlv->tag)) {
+	case UNI_EVENT_BSS_BCN_CRIT_UPDATE:
+		data.bss_idx = event->bss_idx;
+		ieee80211_iterate_active_interfaces_atomic(mt76_hw(dev),
+							   IEEE80211_IFACE_ITER_RESUME_ALL,
+							   mt7996_mcu_crit_update_done, &data);
+		break;
+	default:
+		break;
+	}
+}
+
 static void
 mt7996_mcu_uni_rx_unsolicited_event(struct mt7996_dev *dev, struct sk_buff *skb)
 {
@@ -1101,6 +1179,9 @@ mt7996_mcu_uni_rx_unsolicited_event(struct mt7996_dev *dev, struct sk_buff *skb)
 		break;
 	case MCU_UNI_EVENT_PS_SYNC:
 		mt7996_mcu_rx_ps_sync(dev, skb);
+		break;
+	case MCU_UNI_EVENT_BSS_INFO:
+		mt7996_mcu_rx_bss_event(dev, skb);
 		break;
 	default:
 		break;
@@ -3756,6 +3837,108 @@ mt7996_mcu_beacon_mbss(struct sk_buff *rskb, struct sk_buff *skb,
 	}
 }
 
+static bool
+mt7996_mcu_beacon_crit_update(struct sk_buff *skb, struct ieee80211_vif *vif)
+{
+	struct ieee80211_mgmt *mgmt = (struct ieee80211_mgmt *)skb->data;
+
+	if (!ieee80211_vif_is_mld(vif))
+		return false;
+
+	return !!(mgmt->u.beacon.capab_info &
+		  cpu_to_le16(WLAN_CAPABILITY_CRITICAL_UPDATE));
+}
+
+static void
+mt7996_mcu_beacon_crit_update_tlv(struct sk_buff *rskb,
+				  struct ieee80211_mutable_offsets *offs)
+{
+	struct bss_bcn_crit_update_tlv *crit;
+	struct tlv *tlv;
+
+	tlv = mt7996_mcu_add_uni_tlv(rskb, UNI_BSS_INFO_BCN_CRIT_UPDATE,
+				     sizeof(*crit));
+	crit = (struct bss_bcn_crit_update_tlv *)tlv;
+	crit->bss_bitmap = cpu_to_le32(BIT(0));
+	/* no link of the MLD waits for the Beacon frame of another band */
+	crit->bypass_seq_bitmap = cpu_to_le32(BIT(0));
+	crit->tim_ie_pos[0] = cpu_to_le16(offs->tim_offset);
+	crit->cap_info_ie_pos[0] =
+		cpu_to_le16(offsetof(struct ieee80211_mgmt,
+				     u.beacon.capab_info));
+	crit->require_event = true;
+}
+
+static int
+mt7996_mcu_beacon_send(struct mt7996_dev *dev, struct mt7996_vif_link *link,
+		       struct sk_buff *rskb, bool crit_update,
+		       u32 crit_update_id, bool keep, bool *ambiguous)
+{
+	bool pending;
+	int ret;
+
+	spin_lock_bh(&dev->mt76.lock);
+	pending = crit_update && crit_update_id != link->crit_update_id;
+	link->crit_update_pending = pending;
+	spin_unlock_bh(&dev->mt76.lock);
+
+	ret = mt76_mcu_skb_send_msg(&dev->mt76, rskb,
+				    MCU_WMWA_UNI_CMD(BSS_INFO_UPDATE) |
+				    MT7996_MCU_CMD_BCN_TEMPLATE, true);
+
+	spin_lock_bh(&dev->mt76.lock);
+	if (pending && !ret)
+		link->crit_update_id = crit_update_id;
+	*ambiguous = pending && !ret && link->crit_update_ambiguous;
+	if (!ret && !keep) {
+		link->crit_update_active = crit_update && !*ambiguous;
+		link->crit_update_time = jiffies;
+	}
+	link->crit_update_pending = false;
+	link->crit_update_ambiguous = false;
+	spin_unlock_bh(&dev->mt76.lock);
+
+	return ret;
+}
+
+/* the DTIM Count of a link can stall for several beacon intervals while
+ * another link switches channel, so the wait for an event that can get lost
+ * ends well after the next DTIM Beacon frame
+ */
+#define MT7996_CRIT_UPDATE_EVENT_MARGIN	HZ
+
+/* Each template with the critical update TLV starts the critical update in
+ * the firmware again, also between the DTIM Beacon frame that ends it and its
+ * event. Without the TLV the firmware keeps the running update and sets the
+ * flag at each Beacon until its end. A template that starts a countdown after
+ * one without or ends a countdown goes with the TLV.
+ */
+static bool
+mt7996_mcu_beacon_crit_update_keep(struct mt7996_dev *dev,
+				   struct ieee80211_bss_conf *link_conf,
+				   struct mt7996_vif_link *link,
+				   bool crit_update, u32 crit_update_id,
+				   bool cntdwn)
+{
+	unsigned long timeout;
+	bool keep;
+
+	if (!crit_update || link->bcn_cntdwn != cntdwn)
+		return false;
+
+	timeout = TU_TO_JIFFIES((u32)(link_conf->dtim_period + 2) *
+				link_conf->beacon_int) +
+		  MT7996_CRIT_UPDATE_EVENT_MARGIN;
+
+	spin_lock_bh(&dev->mt76.lock);
+	keep = link->crit_update_active &&
+	       crit_update_id == link->crit_update_id &&
+	       time_before(jiffies, link->crit_update_time + timeout);
+	spin_unlock_bh(&dev->mt76.lock);
+
+	return keep;
+}
+
 static void
 mt7996_mcu_beacon_cont(struct mt7996_dev *dev,
 		       struct ieee80211_bss_conf *link_conf,
@@ -3803,6 +3986,7 @@ int mt7996_mcu_add_beacon(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 	struct sk_buff *skb, *rskb;
 	struct tlv *tlv;
 	struct bss_bcn_content_tlv *bcn;
+	bool crit_update = false, cntdwn = false, keep = false, ambiguous;
 	int len, extra_len = 0, ret;
 
 	if (link_conf->nontransmitted)
@@ -3854,14 +4038,39 @@ int mt7996_mcu_add_beacon(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 	if (link_conf->bssid_indicator)
 		mt7996_mcu_beacon_mbss(rskb, skb, bcn, &offs);
 	mt7996_mcu_beacon_cntdwn(rskb, skb, &offs, link_conf->csa_active);
+	cntdwn = !!offs.cntdwn_counter_offs[0];
+	crit_update = mt7996_mcu_beacon_crit_update(skb, vif);
+	keep = mt7996_mcu_beacon_crit_update_keep(dev, link_conf, link,
+						  crit_update,
+						  offs.crit_update_id, cntdwn);
+	if (keep) {
+		struct ieee80211_mgmt *mgmt;
+
+		/* the firmware sets the flag at each Beacon up to the end
+		 * of the update it runs, whose record this upload keeps
+		 */
+		mgmt = (struct ieee80211_mgmt *)((u8 *)bcn + sizeof(*bcn) +
+						 MT_TXD_SIZE);
+		mgmt->u.beacon.capab_info &=
+			~cpu_to_le16(WLAN_CAPABILITY_CRITICAL_UPDATE);
+	} else if (crit_update) {
+		mt7996_mcu_beacon_crit_update_tlv(rskb, &offs);
+	}
 out:
 	dev_kfree_skb(skb);
-	ret = mt76_mcu_skb_send_msg(&dev->mt76, rskb,
-				    MCU_WMWA_UNI_CMD(BSS_INFO_UPDATE) |
-				    MT7996_MCU_CMD_BCN_TEMPLATE, true);
+	ret = mt7996_mcu_beacon_send(dev, link, rskb, crit_update,
+				     crit_update ? offs.crit_update_id : 0,
+				     keep, &ambiguous);
 	link->csa_bcn_uploaded = !ret && enabled && link_conf->csa_active;
+	if (!ret)
+		link->bcn_cntdwn = cntdwn;
+	if (ret || !ambiguous)
+		return ret;
 
-	return ret;
+	/* the template again starts the critical update in the firmware, whose
+	 * next event then belongs to it
+	 */
+	return mt7996_mcu_add_beacon(hw, vif, link_conf, enabled);
 }
 
 int mt7996_mcu_beacon_inband_discov(struct mt7996_dev *dev,
