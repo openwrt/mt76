@@ -532,6 +532,8 @@ mt7996_init_wiphy(struct ieee80211_hw *hw, struct mtk_wed_device *wed)
 	wiphy_ext_feature_set(wiphy, NL80211_EXT_FEATURE_SCS);
 	wiphy_ext_feature_set(wiphy, NL80211_EXT_FEATURE_MSCS);
 	wiphy_ext_feature_set(wiphy, NL80211_EXT_FEATURE_BEACON_CRIT_UPDATE);
+	wiphy_ext_feature_set(wiphy,
+			      NL80211_EXT_FEATURE_AP_REMOVAL_TIMER_OFFLOAD);
 
 	if (mt7996_eeprom_has_background_radar(dev) &&
 	    (!mdev->dev->of_node ||
@@ -548,6 +550,7 @@ mt7996_init_wiphy(struct ieee80211_hw *hw, struct mtk_wed_device *wed)
 	ieee80211_hw_set(hw, CHANCTX_STA_CSA);
 	ieee80211_hw_set(hw, CONNECTION_MONITOR);
 	ieee80211_hw_set(hw, SINGLE_SCAN_ON_ALL_BANDS);
+	ieee80211_hw_set(hw, AP_REMOVAL_BEACON_HOLD);
 
 	hw->max_tx_fragments = 4;
 	wiphy->txq_memory_limit = 32 << 20; /* 32 MiB */
@@ -1294,6 +1297,7 @@ static void mt7996_stop_hardware(struct mt7996_dev *dev)
 	cancel_work_sync(&dev->reset_work);
 	mt7996_dma_rx_napi_disable(dev);
 	mt7996_mcu_exit(dev);
+	cancel_work_sync(&dev->reconf_work);
 	mt7996_tx_token_put(dev);
 	mt7996_dma_cleanup(dev);
 	if (mt7996_has_hwrro(dev) &&
@@ -1809,6 +1813,7 @@ int mt7996_register_device(struct mt7996_dev *dev)
 	init_waitqueue_head(&dev->reset_wait);
 	INIT_WORK(&dev->reset_work, mt7996_mac_reset_work);
 	INIT_WORK(&dev->dump_work, mt7996_mac_dump_work);
+	INIT_WORK(&dev->reconf_work, mt7996_mcu_mld_reconf_work);
 	mutex_init(&dev->dump_mutex);
 	dev->vow_atf_en = true;
 

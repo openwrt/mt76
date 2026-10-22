@@ -312,7 +312,11 @@ mt7996_mcu_parse_response(struct mt76_dev *mdev, int cmd,
 			dev_warn_ratelimited(mdev->dev,
 					     "Message %08x (seq %d) cid %04x failed: firmware status 0x%x\n",
 					     cmd, seq, mcu_cmd, status);
-			ret = -EREMOTEIO;
+			if (mcu_cmd == MCU_UNI_CMD_BSS_INFO_UPDATE &&
+			    status == MT7996_MCU_STATUS_BCN_LOST)
+				ret = -EBUSY;
+			else
+				ret = -EREMOTEIO;
 		}
 	} else {
 		skb_pull(skb, sizeof(struct mt7996_mcu_rxd));
@@ -1286,6 +1290,116 @@ mt7996_mcu_mld_attlm_end_rest(struct mt7996_dev *dev, struct ieee80211_vif *vif)
 		       NSEC_PER_USEC;
 
 	return (s64)(end - ktime_get_boottime_ns());
+}
+
+/* the firmware starts the count of a template at its pre-TBTT pass, this
+ * long before a TBTT of the link
+ */
+#define MT7996_PRE_TBTT_US	8192
+
+/* this lead leaves room for the work and the wiphy lock before the removal
+ * TBTT
+ */
+#define MT7996_RECONF_STOP_LEAD_US	20000
+
+enum hrtimer_restart mt7996_mcu_mld_reconf_tbtt(struct hrtimer *timer)
+{
+	struct mt7996_vif *mvif = container_of(timer, struct mt7996_vif,
+					       reconf_timer);
+	struct mt7996_dev *dev = mvif->reconf_dev;
+	u16 links;
+
+	spin_lock(&dev->mt76.lock);
+	links = mvif->reconf_timer_links & mvif->reconf_links;
+	mvif->reconf_links &= ~links;
+	if (!mvif->reconf_links)
+		mvif->reconf_bcn_links = 0;
+	mvif->reconf_stop_links |= links;
+	mvif->reconf_timer_links = 0;
+	spin_unlock(&dev->mt76.lock);
+
+	if (links)
+		queue_work(system_highpri_wq, &dev->reconf_work);
+
+	return HRTIMER_NORESTART;
+}
+
+static void
+mt7996_mcu_mld_reconf_links_stop(struct mt7996_dev *dev,
+				 struct ieee80211_vif *vif)
+{
+	struct mt7996_vif *mvif = (struct mt7996_vif *)vif->drv_priv;
+	u16 links;
+
+	spin_lock_bh(&dev->mt76.lock);
+	links = mvif->reconf_stop_links & vif->valid_links;
+	mvif->reconf_stop_links = 0;
+	mvif->reconf_done_links |= links;
+	spin_unlock_bh(&dev->mt76.lock);
+
+	if (!links)
+		return;
+
+	ieee80211_links_removed(vif, links);
+}
+
+/* the template that started the wait goes up first, so that the templates of
+ * the other links of the removal follow it in the same interval
+ */
+static void
+mt7996_mcu_mld_reconf_links_start(struct mt7996_dev *dev,
+				  struct ieee80211_vif *vif)
+{
+	struct mt7996_vif *mvif = (struct mt7996_vif *)vif->drv_priv;
+	struct ieee80211_hw *hw = mt76_hw(dev);
+	unsigned int first;
+	u16 links;
+
+	spin_lock_bh(&dev->mt76.lock);
+	links = mvif->reconf_wait_links & vif->valid_links;
+	first = mvif->reconf_wait_link;
+	mvif->reconf_wait_links = 0;
+	spin_unlock_bh(&dev->mt76.lock);
+
+	mutex_lock(&dev->mt76.mutex);
+	while (links) {
+		unsigned int link_id = links & BIT(first) ? first : __ffs(links);
+		struct ieee80211_bss_conf *link_conf;
+
+		links &= ~BIT(link_id);
+		link_conf = link_conf_dereference_protected(vif, link_id);
+		if (link_conf && link_conf->enable_beacon)
+			mt7996_mcu_add_beacon(hw, vif, link_conf, true);
+	}
+	mutex_unlock(&dev->mt76.mutex);
+}
+
+void mt7996_mcu_mld_reconf_work(struct work_struct *work)
+{
+	struct mt7996_dev *dev = container_of(work, struct mt7996_dev,
+					      reconf_work);
+	struct ieee80211_hw *hw = mt76_hw(dev);
+	struct ieee80211_vif *vif;
+
+	wiphy_lock(hw->wiphy);
+	for_each_active_interface(vif, hw) {
+		if (vif->type != NL80211_IFTYPE_AP || !ieee80211_vif_is_mld(vif))
+			continue;
+
+		mt7996_mcu_mld_reconf_links_stop(dev, vif);
+		mt7996_mcu_mld_reconf_links_start(dev, vif);
+	}
+	wiphy_unlock(hw->wiphy);
+}
+
+enum hrtimer_restart mt7996_mcu_mld_reconf_window(struct hrtimer *timer)
+{
+	struct mt7996_vif *mvif = container_of(timer, struct mt7996_vif,
+					       reconf_start_timer);
+
+	queue_work(system_highpri_wq, &mvif->reconf_dev->reconf_work);
+
+	return HRTIMER_NORESTART;
 }
 
 static void
@@ -4296,7 +4410,8 @@ mt7996_mcu_beacon_crit_update_tlv(struct sk_buff *rskb,
 static int
 mt7996_mcu_beacon_send(struct mt7996_dev *dev, struct mt7996_vif_link *link,
 		       struct sk_buff *rskb, bool crit_update,
-		       u32 crit_update_id, bool keep, bool *ambiguous)
+		       u32 crit_update_id, bool keep, bool wait,
+		       bool *ambiguous)
 {
 	bool pending;
 	int ret;
@@ -4308,7 +4423,7 @@ mt7996_mcu_beacon_send(struct mt7996_dev *dev, struct mt7996_vif_link *link,
 
 	ret = mt76_mcu_skb_send_msg(&dev->mt76, rskb,
 				    MCU_WMWA_UNI_CMD(BSS_INFO_UPDATE) |
-				    MT7996_MCU_CMD_BCN_TEMPLATE, true);
+				    MT7996_MCU_CMD_BCN_TEMPLATE, wait);
 	if (ret)
 		dev_warn_ratelimited(dev->mt76.dev,
 				     "beacon upload of link %u (bss_idx %u) failed: %d\n",
@@ -4340,19 +4455,19 @@ mt7996_mcu_beacon_send(struct mt7996_dev *dev, struct mt7996_vif_link *link,
  * the firmware again, also between the DTIM Beacon frame that ends it and its
  * event. Without the TLV the firmware keeps the running update and sets the
  * flag at each Beacon until its end. A template that starts a countdown after
- * one without or ends a countdown goes with the TLV.
+ * one without, ends a countdown or removes links goes with the TLV.
  */
 static bool
 mt7996_mcu_beacon_crit_update_keep(struct mt7996_dev *dev,
 				   struct ieee80211_bss_conf *link_conf,
 				   struct mt7996_vif_link *link,
 				   bool crit_update, u32 crit_update_id,
-				   bool cntdwn)
+				   bool cntdwn, u16 links)
 {
 	unsigned long timeout;
 	bool keep;
 
-	if (!crit_update || link->bcn_cntdwn != cntdwn)
+	if (!crit_update || links || link->bcn_cntdwn != cntdwn)
 		return false;
 
 	timeout = TU_TO_JIFFIES((u32)(link_conf->dtim_period + 2) *
@@ -4407,6 +4522,929 @@ mt7996_mcu_beacon_attlm(struct sk_buff *rskb, struct sk_buff *skb,
 	}
 }
 
+struct mt7996_mcu_ml_reconf {
+	u16 links;
+	u16 off_air;
+	u16 gone;
+	u16 to_sec;
+	u16 offs[IEEE80211_MLD_MAX_NUM_LINKS];
+	u16 count[IEEE80211_MLD_MAX_NUM_LINKS];
+	u16 per_sec[IEEE80211_MLD_MAX_NUM_LINKS];
+	u8 bss_idx[IEEE80211_MLD_MAX_NUM_LINKS];
+};
+
+static const struct element *
+mt7996_mcu_beacon_ml_reconf_elem(struct sk_buff *skb,
+				 struct ieee80211_mutable_offsets *offs)
+{
+	u16 tail_offset = offs->tim_offset + offs->tim_length;
+	const struct element *elem;
+
+	for_each_element_extid(elem, WLAN_EID_EXT_EHT_MULTI_LINK,
+			       skb->data + tail_offset,
+			       skb->len - tail_offset)
+		if (ieee80211_mle_type_ok(elem->data + 1,
+					  IEEE80211_ML_CONTROL_TYPE_RECONF,
+					  elem->datalen - 1))
+			return elem;
+
+	return NULL;
+}
+
+/* the firmware rounds the count per second down */
+static u16
+mt7996_mcu_mld_reconf_per_sec(const struct ieee80211_bss_conf *link_conf)
+{
+	if (!link_conf->beacon_int)
+		return 0;
+
+	return 1000 / link_conf->beacon_int;
+}
+
+/* At a beacon interval of 100 TU, a template that went up 63 ms or more before
+ * a TBTT was on air at that TBTT in every run. Sends 41.8 and 50.5 ms before a
+ * TBTT were on air at that TBTT, and one 48.7 ms before it at the next TBTT, as
+ * were sends 32.9 and 13.4 ms before it.
+ */
+#define MT7996_RECONF_TAKE_US	63000
+#define MT7996_RECONF_MISS_US	32900
+
+/* The template that starts a removal goes up in a window where no TBTT of the
+ * removed link lies between MT7996_RECONF_MISS_US and MT7996_RECONF_TAKE_US
+ * ahead, so that the TBTT of the start is known. The delay of the upload lies
+ * before the firmware handles it, so the window keeps that time to each TBTT,
+ * whatever the beacon interval. The firmware also delays a template that
+ * reaches it from the pre-TBTT pass to about 3 ms after the TBTT, and the
+ * partner templates queue behind it, so the window keeps clear of that time.
+ */
+#define MT7996_RECONF_ALIGN_US		4000
+#define MT7996_RECONF_WINDOW_US		10000
+#define MT7996_RECONF_WINDOW_MIN_US	1000
+
+/* the first time from a TBTT, at or after @from_us, that keeps clear of both,
+ * and the length of the window from it
+ */
+static u32
+mt7996_mcu_beacon_reconf_gap(u32 bi_us, u32 from_us, u32 *start_us)
+{
+	u32 t = from_us, defer, take;
+
+	while (t < from_us + bi_us) {
+		defer = ((t - MT7996_RECONF_ALIGN_US) / bi_us + 1) * bi_us;
+		take = ((t + MT7996_RECONF_MISS_US) / bi_us + 1) * bi_us;
+		if (t + MT7996_PRE_TBTT_US >= defer) {
+			t = defer + MT7996_RECONF_ALIGN_US;
+		} else if (t + MT7996_RECONF_TAKE_US > take) {
+			t = take - MT7996_RECONF_MISS_US;
+		} else {
+			*start_us = t;
+			return min(defer - MT7996_PRE_TBTT_US - 1,
+				   take - MT7996_RECONF_TAKE_US) - t;
+		}
+	}
+
+	*start_us = t;
+	return 0;
+}
+
+/* The first window of MT7996_RECONF_WINDOW_US from MT7996_RECONF_ALIGN_US
+ * after a TBTT on, or the first of the longest ones where none is that long.
+ * Returns its length, with its start after a TBTT in @start_us, or 0 where
+ * no window of MT7996_RECONF_WINDOW_MIN_US is left.
+ */
+static u32
+mt7996_mcu_beacon_reconf_window(u32 bi_us, u32 *start_us)
+{
+	u32 from, start, len, best = 0;
+
+	*start_us = 0;
+	for (from = MT7996_RECONF_ALIGN_US;
+	     from < MT7996_RECONF_ALIGN_US + bi_us; from = start + len + 1) {
+		len = mt7996_mcu_beacon_reconf_gap(bi_us, from, &start);
+		if (len >= MT7996_RECONF_WINDOW_US) {
+			*start_us = start % bi_us;
+			return MT7996_RECONF_WINDOW_US;
+		}
+		if (len > best) {
+			best = len;
+			*start_us = start % bi_us;
+		}
+	}
+
+	return best < MT7996_RECONF_WINDOW_MIN_US ? 0 : best;
+}
+
+/* a start needs a window after a TBTT of the removed link; a link whose AP
+ * did not start has no beacon interval and no count
+ */
+bool mt7996_mcu_mld_reconf_countable(const struct ieee80211_bss_conf *link_conf)
+{
+	u32 start;
+
+	if (!link_conf->beacon_int)
+		return true;
+
+	return mt7996_mcu_mld_reconf_per_sec(link_conf) &&
+	       mt7996_mcu_beacon_reconf_window(link_conf->beacon_int * 1024,
+					       &start);
+}
+
+/* an entry of the template's band lowers the count of the BSS that it names at
+ * each pass, so only a partner on another band can name the removed BSS
+ */
+static void
+mt7996_mcu_beacon_ml_reconf_bss(const struct ieee80211_bss_conf *link_conf,
+				const struct mt7996_vif_link *link,
+				const struct ieee80211_bss_conf *removed_conf,
+				const struct mt7996_vif_link *removed,
+				struct mt7996_mcu_ml_reconf *reconf)
+{
+	unsigned int link_id = removed_conf->link_id;
+
+	if (removed->mt76.band_idx != link->mt76.band_idx &&
+	    removed_conf->beacon_int != link_conf->beacon_int) {
+		reconf->bss_idx[link_id] = removed->mt76.idx;
+		reconf->per_sec[link_id] =
+			mt7996_mcu_mld_reconf_per_sec(removed_conf);
+	} else {
+		reconf->bss_idx[link_id] = link->mt76.idx;
+		reconf->per_sec[link_id] =
+			mt7996_mcu_mld_reconf_per_sec(link_conf);
+	}
+}
+
+/* the restart adds the driver link of a link with a channel again */
+static u16
+mt7996_mcu_beacon_reconf_chan_links(struct ieee80211_vif *vif, u16 links)
+{
+	unsigned long candidates = links;
+	unsigned int link_id;
+	u16 chan_links = 0;
+
+	for_each_set_bit(link_id, &candidates, IEEE80211_MLD_MAX_NUM_LINKS) {
+		struct ieee80211_bss_conf *link_conf;
+
+		link_conf = link_conf_dereference_protected(vif, link_id);
+		if (link_conf && rcu_access_pointer(link_conf->chanctx_conf))
+			chan_links |= BIT(link_id);
+	}
+
+	return chan_links;
+}
+
+static void
+mt7996_mcu_beacon_ml_reconf(struct mt7996_dev *dev, struct ieee80211_vif *vif,
+			    struct ieee80211_bss_conf *link_conf,
+			    struct mt7996_vif_link *link, struct sk_buff *skb,
+			    struct ieee80211_mutable_offsets *offs,
+			    struct mt7996_mcu_ml_reconf *reconf)
+{
+	const struct element *elem, *sub;
+	unsigned int link_id;
+	u16 chanless;
+
+	if (!ieee80211_vif_is_mld(vif))
+		return;
+
+	elem = mt7996_mcu_beacon_ml_reconf_elem(skb, offs);
+	if (!elem)
+		return;
+
+	chanless = vif->valid_links &
+		   ~mt7996_mcu_beacon_reconf_chan_links(vif, vif->valid_links);
+
+	for_each_mle_subelement(sub, elem->data + 1, elem->datalen - 1) {
+		const struct ieee80211_mle_per_sta_profile *prof =
+			(const void *)sub->data;
+		struct ieee80211_bss_conf *removed_conf;
+		struct mt7996_vif_link *removed;
+		const u8 *pos = prof->variable;
+		u16 control;
+
+		if (sub->id != IEEE80211_MLE_SUBELEM_PER_STA_PROFILE ||
+		    !ieee80211_mle_reconf_sta_prof_size_ok(sub->data,
+							   sub->datalen))
+			continue;
+
+		control = le16_to_cpu(prof->control);
+		link_id = control & IEEE80211_MLE_STA_RECONF_CONTROL_LINK_ID;
+		if (!(control &
+		      IEEE80211_MLE_STA_RECONF_CONTROL_AP_REM_TIMER_PRESENT) ||
+		    u16_get_bits(control,
+				 IEEE80211_MLE_STA_RECONF_CONTROL_OPERATION_TYPE) !=
+		    IEEE80211_MLE_STA_RECONF_CONTROL_OPERATION_TYPE_AP_REM ||
+		    link_id >= IEEE80211_MLD_MAX_NUM_LINKS)
+			continue;
+
+		if (!(vif->valid_links & BIT(link_id))) {
+			reconf->gone |= BIT(link_id);
+			continue;
+		}
+
+		if (chanless & BIT(link_id)) {
+			reconf->off_air |= BIT(link_id);
+			continue;
+		}
+
+		/* a full reset drops the driver link of a link that had a
+		 * channel until the restart assigns its channel again
+		 */
+		removed_conf = link_conf_dereference_protected(vif, link_id);
+		removed = mt7996_vif_link(dev, vif, link_id);
+		if (!removed_conf || !removed ||
+		    hweight16(reconf->links) >= __MT_MAX_BAND)
+			continue;
+
+		/* only an expired removal can name such a link */
+		if (!mt7996_mcu_mld_reconf_countable(removed_conf))
+			continue;
+
+		if (control & IEEE80211_MLE_STA_RECONF_CONTROL_STA_MAC_ADDR_PRESENT)
+			pos += ETH_ALEN;
+
+		reconf->links |= BIT(link_id);
+		reconf->offs[link_id] = pos - skb->data;
+		reconf->count[link_id] = get_unaligned_le16(pos);
+		mt7996_mcu_beacon_ml_reconf_bss(link_conf, link, removed_conf,
+						removed, reconf);
+	}
+}
+
+static void
+mt7996_mcu_beacon_ml_reconf_tlv(struct sk_buff *rskb,
+				const struct mt7996_mcu_ml_reconf *reconf)
+{
+	struct bss_bcn_ml_reconf_offset *offset;
+	struct bss_bcn_ml_reconf_tlv *ml_reconf;
+	unsigned long links = reconf->links;
+	unsigned int link_id;
+	struct tlv *tlv;
+
+	if (!links)
+		return;
+
+	tlv = mt7996_mcu_add_uni_tlv(rskb, UNI_BSS_INFO_BCN_ML_RECONF,
+				     struct_size(ml_reconf, offset,
+						 hweight16(reconf->links)));
+	ml_reconf = (struct bss_bcn_ml_reconf_tlv *)tlv;
+	ml_reconf->reconf_count = hweight16(reconf->links);
+
+	offset = ml_reconf->offset;
+	for_each_set_bit(link_id, &links, IEEE80211_MLD_MAX_NUM_LINKS) {
+		offset->ap_removal_timer_offs = cpu_to_le16(reconf->offs[link_id]);
+		offset->bss_idx = reconf->bss_idx[link_id];
+		offset++;
+	}
+}
+
+/* The firmware times the removal in whole seconds, and a time rounded up
+ * keeps each count that it puts on air at or above that of the template. On
+ * air it changes only the low octet of the count, so the time keeps the
+ * count of each link of the AP MLD within that octet.
+ */
+static u16
+mt7996_mcu_mld_reconf_to_sec(struct ieee80211_vif *vif, u16 removed_links,
+			     const struct mt7996_mcu_ml_reconf *reconf)
+{
+	unsigned long valid_links = vif->valid_links;
+	u32 to_sec = 0, max_sec = U16_MAX;
+	unsigned int link_id;
+
+	for_each_set_bit(link_id, &valid_links, IEEE80211_MLD_MAX_NUM_LINKS) {
+		struct ieee80211_bss_conf *link_conf;
+		u16 per_sec;
+
+		link_conf = link_conf_dereference_protected(vif, link_id);
+		if (!link_conf)
+			continue;
+
+		per_sec = mt7996_mcu_mld_reconf_per_sec(link_conf);
+		if (!per_sec)
+			continue;
+
+		max_sec = min_t(u32, max_sec, U8_MAX / per_sec);
+		if (removed_links & BIT(link_id))
+			to_sec = max_t(u32, to_sec,
+				       DIV_ROUND_UP(reconf->count[link_id],
+						    per_sec));
+	}
+
+	return min_t(u32, to_sec, max_sec);
+}
+
+/* the firmware puts the count of its timer into the Beacon frames, not the
+ * count of the template
+ */
+static u16
+mt7996_mcu_mld_reconf_count(const struct ieee80211_bss_conf *link_conf,
+			    u16 to_sec)
+{
+	return mt7996_mcu_mld_reconf_per_sec(link_conf) * to_sec;
+}
+
+/* The TBTTs of the reference link from the first one that the firmware
+ * counts on the link of the template to the removal TBTT. A TBTT of the link
+ * counts from the reference TBTT at or before it, so an unequal beacon
+ * interval gives a count at or above the true one.
+ */
+static u16
+mt7996_mcu_mld_reconf_left(u64 tsf, u32 bi_us, u32 ref_bi_us, u64 tbtt_tsf)
+{
+	u64 next, end;
+
+	if (!bi_us || !ref_bi_us)
+		return 0;
+
+	next = div_u64(tsf + MT7996_PRE_TBTT_US, bi_us) + 1;
+	next = div_u64(next * bi_us, ref_bi_us);
+	end = div_u64(tbtt_tsf, ref_bi_us);
+
+	return end > next ? min_t(u64, end - next, U16_MAX) : 0;
+}
+
+static int
+mt7996_mcu_mld_reconf_timer(struct mt7996_dev *dev, struct ieee80211_vif *vif,
+			    u16 to_sec)
+{
+	struct mld_req_hdr hdr = { .mld_idx = 0xff };
+	unsigned long valid_links = vif->valid_links;
+	struct mld_reconf_timer *rt;
+	unsigned int link_id;
+	struct sk_buff *skb;
+	struct tlv *tlv;
+
+	skb = mt76_mcu_msg_alloc(&dev->mt76, NULL, sizeof(hdr) + sizeof(*rt));
+	if (!skb)
+		return -ENOMEM;
+
+	memcpy(hdr.mld_addr, vif->addr, ETH_ALEN);
+	skb_put_data(skb, &hdr, sizeof(hdr));
+
+	/* the firmware starts no count for the removal entries of a template
+	 * of a link outside the bitmap, and counts the template of a staying
+	 * link by itself
+	 */
+	tlv = mt7996_mcu_add_uni_tlv(skb, UNI_CMD_MLD_RECONF_AP_REM_TIMER,
+				     sizeof(*rt));
+	rt = (struct mld_reconf_timer *)tlv;
+	rt->link_bitmap = cpu_to_le16(vif->valid_links);
+	/* the firmware skips a band whose index names no BSS */
+	memset(rt->bss_idx, 0xff, sizeof(rt->bss_idx));
+
+	for_each_set_bit(link_id, &valid_links, IEEE80211_MLD_MAX_NUM_LINKS) {
+		struct mt7996_vif_link *link = mt7996_vif_link(dev, vif, link_id);
+		u8 band_idx;
+
+		if (!link)
+			continue;
+
+		band_idx = link->mt76.band_idx;
+		rt->to_sec[band_idx] = cpu_to_le16(to_sec);
+		rt->bss_idx[band_idx] = link->mt76.idx;
+	}
+
+	return mt76_mcu_skb_send_msg(&dev->mt76, skb, MCU_WM_UNI_CMD(MLD),
+				     true);
+}
+
+/* a timer command names a BSS only for a link that the driver has added */
+static u16
+mt7996_mcu_mld_reconf_bss_links(struct ieee80211_vif *vif)
+{
+	struct mt7996_vif *mvif = (struct mt7996_vif *)vif->drv_priv;
+
+	return vif->valid_links & mvif->mt76.valid_links;
+}
+
+/* a link whose expiry is due or reported, or whose end off air the driver
+ * reported, has ended its removal
+ */
+static u16
+mt7996_mcu_beacon_reconf_new(const struct mt7996_vif *mvif, u16 links)
+{
+	return links & ~(mvif->reconf_links | mvif->reconf_stop_links |
+			 mvif->reconf_done_links | mvif->reconf_off_air_links);
+}
+
+/* The first template that names a removed link starts its timer, and each
+ * template of the removal takes the time of that timer. A full reset drops
+ * the links until the restart adds them again. The firmware counts each
+ * removal entry of a template from the last timer of the AP MLD, so the
+ * template keeps only the entries of the running removal and of the links
+ * that it starts.
+ */
+static u16
+mt7996_mcu_beacon_reconf_start(struct mt7996_dev *dev,
+			       struct ieee80211_vif *vif,
+			       struct mt7996_mcu_ml_reconf *reconf)
+{
+	struct mt7996_vif *mvif = (struct mt7996_vif *)vif->drv_priv;
+	u16 links, running, to_sec;
+
+	spin_lock_bh(&dev->mt76.lock);
+	running = reconf->links & mvif->reconf_links;
+	links = mt7996_mcu_beacon_reconf_new(mvif, reconf->links);
+	if (mvif->reconf_links)
+		reconf->to_sec = mvif->reconf_to_sec;
+	spin_unlock_bh(&dev->mt76.lock);
+
+	reconf->links = running;
+	if (!links || (links & ~mvif->mt76.valid_links))
+		return 0;
+
+	to_sec = mt7996_mcu_mld_reconf_to_sec(vif, links, reconf);
+	if (mt7996_mcu_mld_reconf_timer(dev, vif, to_sec))
+		return 0;
+
+	spin_lock_bh(&dev->mt76.lock);
+	mvif->reconf_links |= links;
+	mvif->reconf_wait_removed &= ~links;
+	mvif->reconf_to_sec = to_sec;
+	mvif->reconf_cmd_links = mt7996_mcu_mld_reconf_bss_links(vif);
+	spin_unlock_bh(&dev->mt76.lock);
+
+	reconf->links |= links;
+	reconf->to_sec = to_sec;
+
+	return links;
+}
+
+/* A beacon disable clears the count of the firmware, which then counts the
+ * next template of the link from the time that the last timer gave. A
+ * template of a running removal that the firmware does not count therefore
+ * sends the time that is left first, and carries no removal entry where none
+ * is left. The firmware starts no count for a link that the last timer did
+ * not name with a BSS, so a change of those links also sends the timer again.
+ * The firmware offsets the TSF of each band and starts the count at a pass
+ * of the template's link, so the time left runs from the TSF of that link,
+ * in TBTTs of the link whose TSF gave the removal TBTT.
+ */
+static void
+mt7996_mcu_beacon_reconf_resume(struct mt7996_dev *dev,
+				struct ieee80211_vif *vif,
+				struct ieee80211_bss_conf *link_conf,
+				struct mt7996_vif_link *link,
+				struct mt7996_mcu_ml_reconf *reconf)
+{
+	struct mt7996_vif *mvif = (struct mt7996_vif *)vif->drv_priv;
+	struct mt7996_mcu_ml_reconf left = {};
+	unsigned int link_id = link_conf->link_id;
+	struct ieee80211_bss_conf *ref_conf;
+	bool counted, armed, named;
+	unsigned int ref_id;
+	u64 tbtt_tsf, tsf;
+	u16 to_sec;
+
+	spin_lock_bh(&dev->mt76.lock);
+	counted = mvif->reconf_bcn_links & BIT(link_id);
+	armed = mvif->reconf_tbtt_links & reconf->links;
+	named = mvif->reconf_cmd_links == mt7996_mcu_mld_reconf_bss_links(vif);
+	tbtt_tsf = mvif->reconf_tbtt_tsf;
+	ref_id = mvif->reconf_tbtt_link;
+	spin_unlock_bh(&dev->mt76.lock);
+
+	if (counted || !reconf->links)
+		return;
+
+	to_sec = reconf->to_sec;
+	if (armed) {
+		ref_conf = link_conf_dereference_protected(vif, ref_id);
+		if (ref_conf && mt7996_vif_link(dev, vif, ref_id)) {
+			tsf = __mt7996_get_tsf(mt76_hw(dev), link);
+			left.count[ref_id] =
+				mt7996_mcu_mld_reconf_left(tsf,
+							   link_conf->beacon_int * 1024,
+							   ref_conf->beacon_int * 1024,
+							   tbtt_tsf);
+		}
+		if (!left.count[ref_id]) {
+			reconf->links = 0;
+			return;
+		}
+
+		to_sec = mt7996_mcu_mld_reconf_to_sec(vif, BIT(ref_id), &left);
+	}
+
+	if ((to_sec != reconf->to_sec || !named) &&
+	    mt7996_mcu_mld_reconf_timer(dev, vif, to_sec)) {
+		reconf->links = 0;
+		return;
+	}
+
+	spin_lock_bh(&dev->mt76.lock);
+	mvif->reconf_to_sec = to_sec;
+	mvif->reconf_cmd_links = mt7996_mcu_mld_reconf_bss_links(vif);
+	spin_unlock_bh(&dev->mt76.lock);
+
+	reconf->to_sec = to_sec;
+}
+
+/* On air the firmware changes only the low octet of the AP Removal Timer, so
+ * each entry of a template carries the count that the firmware applies to the
+ * BSS that the entry names.
+ */
+static void
+mt7996_mcu_beacon_reconf_count_set(const struct mt7996_mcu_ml_reconf *reconf,
+				   u8 *frame)
+{
+	unsigned long links = reconf->links;
+	unsigned int link_id;
+
+	if (!reconf->to_sec)
+		return;
+
+	for_each_set_bit(link_id, &links, IEEE80211_MLD_MAX_NUM_LINKS)
+		put_unaligned_le16(reconf->per_sec[link_id] * reconf->to_sec,
+				   frame + reconf->offs[link_id]);
+}
+
+/* the time from the last window start of the first removed link, with the
+ * TSF of that link and its beacon interval; a beacon interval of 0 for no
+ * link and for a link without a channel, which has no TSF
+ */
+static u32
+mt7996_mcu_beacon_reconf_phase(struct mt7996_dev *dev,
+			       struct ieee80211_vif *vif, u16 links, u64 *tsf,
+			       u32 *bi_us)
+{
+	unsigned int link_id = ffs(links) - 1;
+	struct ieee80211_bss_conf *link_conf;
+	struct mt7996_vif_link *link;
+	u64 pos;
+	u32 start;
+
+	*tsf = 0;
+	*bi_us = 0;
+	link_conf = link_conf_dereference_protected(vif, link_id);
+	link = mt7996_vif_link(dev, vif, link_id);
+	if (!link_conf || !link || !link_conf->beacon_int ||
+	    !mt7996_vif_link_phy(link))
+		return 0;
+
+	*bi_us = link_conf->beacon_int * 1024;
+	mt7996_mcu_beacon_reconf_window(*bi_us, &start);
+	*tsf = __mt7996_get_tsf(mt76_hw(dev), link);
+	pos = *tsf + *bi_us - start;
+
+	return do_div(pos, *bi_us);
+}
+
+static bool
+mt7996_mcu_beacon_reconf_outside(u32 phase, u32 bi_us)
+{
+	u32 start;
+
+	return bi_us && phase > mt7996_mcu_beacon_reconf_window(bi_us, &start);
+}
+
+static void
+mt7996_mcu_beacon_reconf_wait(struct mt7996_dev *dev,
+			      struct ieee80211_vif *vif, unsigned int link_id,
+			      u16 removed, u32 wait_us)
+{
+	struct mt7996_vif *mvif = (struct mt7996_vif *)vif->drv_priv;
+
+	spin_lock_bh(&dev->mt76.lock);
+	if (!mvif->reconf_wait_links)
+		mvif->reconf_wait_link = link_id;
+	mvif->reconf_wait_links |= BIT(link_id);
+	mvif->reconf_wait_removed |= removed;
+	spin_unlock_bh(&dev->mt76.lock);
+
+	if (wait_us)
+		hrtimer_start(&mvif->reconf_start_timer,
+			      ns_to_ktime(ktime_get_boottime_ns() +
+					  (u64)wait_us * NSEC_PER_USEC),
+			      HRTIMER_MODE_ABS_SOFT);
+}
+
+/* A removed link without a channel, now or ever, sends no Beacon frames and
+ * has no TSF that a removal TBTT could count in, so its removal ends at once,
+ * and the template goes up with no removal entry for it. The templates of the
+ * other links name it until user space drops it, so its end, or the expiry
+ * before it, is reported once. A link that left the vif holds no mark, so that
+ * a link with its id starts clean, and its end is reported with each template
+ * that still names it.
+ */
+static void
+mt7996_mcu_beacon_reconf_off_air(struct mt7996_dev *dev,
+				 struct ieee80211_vif *vif,
+				 struct mt7996_mcu_ml_reconf *reconf)
+{
+	struct mt7996_vif *mvif = (struct mt7996_vif *)vif->drv_priv;
+	unsigned long links = reconf->links;
+	u16 ended = reconf->off_air, reported;
+	unsigned int link_id;
+
+	for_each_set_bit(link_id, &links, IEEE80211_MLD_MAX_NUM_LINKS) {
+		struct mt7996_vif_link *link = mt7996_vif_link(dev, vif, link_id);
+
+		if (link && (!link_conf_dereference_protected(vif, link_id) ||
+			     !mt7996_vif_link_phy(link)))
+			ended |= BIT(link_id);
+	}
+
+	if (!ended && !reconf->gone)
+		return;
+
+	reconf->links &= ~ended;
+
+	spin_lock_bh(&dev->mt76.lock);
+	reported = mvif->reconf_off_air_links | mvif->reconf_done_links;
+	mvif->reconf_off_air_links |= ended;
+	spin_unlock_bh(&dev->mt76.lock);
+
+	ended = (ended & ~reported) | reconf->gone;
+	if (ended)
+		ieee80211_links_removed(vif, ended);
+}
+
+/* mac80211 takes an expired removal that a beacon still announces as no new
+ * one until the link goes
+ */
+void mt7996_mcu_beacon_reconf_gone(struct mt7996_dev *dev,
+				   struct ieee80211_vif *vif, u16 links)
+{
+	struct mt7996_vif *mvif = (struct mt7996_vif *)vif->drv_priv;
+
+	spin_lock_bh(&dev->mt76.lock);
+	mvif->reconf_done_links &= ~links;
+	mvif->reconf_off_air_links &= ~links;
+	spin_unlock_bh(&dev->mt76.lock);
+}
+
+/* Returns true for a template that waits. A template that would start a
+ * removal outside the window waits for the next window, and so do the
+ * templates of the other links that come before it.
+ */
+static bool
+mt7996_mcu_beacon_reconf_waits(struct mt7996_dev *dev,
+			       struct ieee80211_vif *vif, unsigned int link_id,
+			       const struct mt7996_mcu_ml_reconf *reconf)
+{
+	struct mt7996_vif *mvif = (struct mt7996_vif *)vif->drv_priv;
+	u32 phase, bi_us;
+	u16 links, waiting;
+	u64 tsf;
+
+	spin_lock_bh(&dev->mt76.lock);
+	links = mt7996_mcu_beacon_reconf_new(mvif, reconf->links);
+	waiting = mvif->reconf_wait_links;
+	spin_unlock_bh(&dev->mt76.lock);
+
+	if (!links || (links & ~mvif->mt76.valid_links))
+		return false;
+
+	if (waiting) {
+		mt7996_mcu_beacon_reconf_wait(dev, vif, link_id, links, 0);
+		return true;
+	}
+
+	phase = mt7996_mcu_beacon_reconf_phase(dev, vif, links, &tsf, &bi_us);
+	if (!mt7996_mcu_beacon_reconf_outside(phase, bi_us))
+		return false;
+
+	mt7996_mcu_beacon_reconf_wait(dev, vif, link_id, links, bi_us - phase);
+	return true;
+}
+
+/* A start whose template did not go up, or whose timer command ended after
+ * the window, waits for the next window. After the last try the removal counts
+ * from the upload all the same, so that its expiry comes in any case.
+ */
+#define MT7996_RECONF_START_TRIES	3
+
+static bool
+mt7996_mcu_beacon_reconf_retry(struct mt7996_dev *dev,
+			       struct ieee80211_vif *vif, unsigned int link_id,
+			       u16 started)
+{
+	struct mt7996_vif *mvif = (struct mt7996_vif *)vif->drv_priv;
+	u32 phase, bi_us;
+	u64 tsf;
+
+	phase = mt7996_mcu_beacon_reconf_phase(dev, vif, started, &tsf, &bi_us);
+	if (!bi_us)
+		return false;
+
+	spin_lock_bh(&dev->mt76.lock);
+	if (++mvif->reconf_start_tries >= MT7996_RECONF_START_TRIES) {
+		spin_unlock_bh(&dev->mt76.lock);
+		return false;
+	}
+	mvif->reconf_links &= ~started;
+	if (!mvif->reconf_links)
+		mvif->reconf_bcn_links = 0;
+	spin_unlock_bh(&dev->mt76.lock);
+
+	mt7996_mcu_beacon_reconf_wait(dev, vif, link_id, started,
+				      bi_us - phase);
+	return true;
+}
+
+static void
+mt7996_mcu_beacon_reconf_link_tbtts(struct mt7996_dev *dev,
+				    struct ieee80211_vif *vif, u64 *tbtt)
+{
+	unsigned long valid = vif->valid_links;
+	struct ieee80211_hw *hw = mt76_hw(dev);
+	unsigned int link_id;
+
+	for_each_set_bit(link_id, &valid, IEEE80211_MLD_MAX_NUM_LINKS) {
+		struct ieee80211_bss_conf *link_conf;
+		struct mt7996_vif_link *link;
+		u64 tsf, boottime, next;
+		u32 bi_us;
+
+		link_conf = link_conf_dereference_protected(vif, link_id);
+		link = mt7996_vif_link(dev, vif, link_id);
+		if (!link_conf || !link || !link_conf->beacon_int ||
+		    !mt7996_vif_link_phy(link))
+			continue;
+
+		bi_us = link_conf->beacon_int * 1024;
+		tsf = __mt7996_get_tsf(hw, link);
+		boottime = ktime_get_boottime_ns();
+		next = (div_u64(tsf, bi_us) + 1) * bi_us;
+		tbtt[link_id] = mt7996_tsf_to_boottime(next, tsf, boottime);
+	}
+}
+
+/* one timer ends the removal of all links that a template starts, at the
+ * removal TBTT of the first one, so each link reports that time
+ */
+static void
+mt7996_mcu_beacon_reconf_report(struct mt7996_dev *dev,
+				struct ieee80211_vif *vif, u16 links,
+				const struct mt7996_mcu_ml_reconf *reconf,
+				struct mt7996_vif_link *ref, u64 tbtt_tsf,
+				u64 tbtt)
+{
+	u64 link_tbtt[IEEE80211_MLD_MAX_NUM_LINKS] = {};
+	struct cfg80211_ap_removal_timer_event event = {
+		.tbtt_boottime = tbtt,
+		.link_tbtt_boottime = link_tbtt,
+	};
+	struct ieee80211_hw *hw = mt76_hw(dev);
+	unsigned long started = links;
+	unsigned int link_id;
+
+	mt7996_mcu_beacon_reconf_link_tbtts(dev, vif, link_tbtt);
+
+	for_each_set_bit(link_id, &started, IEEE80211_MLD_MAX_NUM_LINKS) {
+		struct ieee80211_bss_conf *link_conf;
+		struct mt7996_vif_link *link;
+
+		link_conf = link_conf_dereference_protected(vif, link_id);
+		link = mt7996_vif_link(dev, vif, link_id);
+		if (!link_conf || !link)
+			continue;
+
+		event.link_id = link_id;
+		event.count = mt7996_mcu_mld_reconf_count(link_conf,
+							  reconf->to_sec);
+		event.tsf = tbtt_tsf;
+		if (link != ref)
+			event.tsf += __mt7996_get_tsf(hw, link) -
+				     __mt7996_get_tsf(hw, ref);
+		ieee80211_ap_removal_timer_started(vif, &event, GFP_KERNEL);
+	}
+}
+
+static void
+mt7996_mcu_beacon_reconf_arm(struct mt7996_dev *dev, struct ieee80211_vif *vif,
+			     u16 links, const struct mt7996_mcu_ml_reconf *reconf,
+			     u64 upload_tsf)
+{
+	struct mt7996_vif *mvif = (struct mt7996_vif *)vif->drv_priv;
+	u64 t0, tbtt_tsf, ref_tsf, ref_boottime, tbtt;
+	unsigned int link_id = ffs(links) - 1;
+	struct ieee80211_bss_conf *link_conf;
+	struct mt7996_vif_link *link;
+	u32 bi_us;
+	u16 count;
+
+	link_conf = link_conf_dereference_protected(vif, link_id);
+	link = mt7996_vif_link(dev, vif, link_id);
+	if (!upload_tsf || !link_conf || !link || !link_conf->beacon_int)
+		return;
+
+	bi_us = link_conf->beacon_int * 1024;
+	count = mt7996_mcu_mld_reconf_count(link_conf, reconf->to_sec);
+	t0 = div_u64(upload_tsf + MT7996_RECONF_TAKE_US + bi_us - 1, bi_us);
+	tbtt_tsf = (t0 + count) * bi_us;
+
+	ref_tsf = __mt7996_get_tsf(mt76_hw(dev), link);
+	ref_boottime = ktime_get_boottime_ns();
+	tbtt = mt7996_tsf_to_boottime(tbtt_tsf, ref_tsf, ref_boottime);
+
+	spin_lock_bh(&dev->mt76.lock);
+	mvif->reconf_tbtt_links = links;
+	mvif->reconf_timer_links = links;
+	mvif->reconf_tbtt_boottime = tbtt;
+	mvif->reconf_tbtt_tsf = tbtt_tsf;
+	mvif->reconf_tbtt_link = link_id;
+	mvif->reconf_start_tries = 0;
+	spin_unlock_bh(&dev->mt76.lock);
+
+	hrtimer_start(&mvif->reconf_timer,
+		      ns_to_ktime(tbtt - MT7996_RECONF_STOP_LEAD_US *
+				  NSEC_PER_USEC),
+		      HRTIMER_MODE_ABS_SOFT);
+	dev_dbg(dev->mt76.dev,
+		"removal of links 0x%x at TSF %llu of link %u, count %u\n",
+		links, tbtt_tsf, link_id, count);
+
+	mt7996_mcu_beacon_reconf_report(dev, vif, links, reconf, link,
+					tbtt_tsf, tbtt);
+}
+
+static void
+mt7996_mcu_beacon_reconf_set(struct mt7996_dev *dev, struct ieee80211_vif *vif,
+			     unsigned int link_id)
+{
+	struct mt7996_vif *mvif = (struct mt7996_vif *)vif->drv_priv;
+
+	spin_lock_bh(&dev->mt76.lock);
+	if (mvif->reconf_links)
+		mvif->reconf_bcn_links |= BIT(link_id);
+	spin_unlock_bh(&dev->mt76.lock);
+}
+
+/* The firmware places the count of a later template by an offset that it
+ * corrects with the TIM length of the template before, so a link keeps the
+ * template that it had at the start of the removal until the expiry.
+ */
+static bool
+mt7996_mcu_beacon_reconf_held(struct mt7996_dev *dev,
+			      struct ieee80211_vif *vif, unsigned int link_id)
+{
+	struct mt7996_vif *mvif = (struct mt7996_vif *)vif->drv_priv;
+	bool held;
+
+	spin_lock_bh(&dev->mt76.lock);
+	held = mvif->reconf_links && (mvif->reconf_bcn_links & BIT(link_id));
+	spin_unlock_bh(&dev->mt76.lock);
+
+	return held;
+}
+
+void mt7996_mcu_beacon_reconf_stop(struct mt7996_dev *dev,
+				   struct ieee80211_vif *vif,
+				   unsigned int link_id, bool removed)
+{
+	struct mt7996_vif *mvif = (struct mt7996_vif *)vif->drv_priv;
+	bool timer = false, ended = false, wait_ended = false;
+	u16 waiting;
+
+	spin_lock_bh(&dev->mt76.lock);
+	/* A removed link that stops ends its removal before its expiry, also
+	 * a removal whose start waits. The link sends no Beacon frames from
+	 * now on, so the removal ends at once.
+	 */
+	if (removed) {
+		ended = (mvif->reconf_links | mvif->reconf_stop_links |
+			 mvif->reconf_wait_removed) & BIT(link_id);
+		wait_ended = mvif->reconf_wait_removed == BIT(link_id);
+		mvif->reconf_wait_removed &= ~BIT(link_id);
+	}
+	if (removed && (mvif->reconf_links & BIT(link_id))) {
+		mvif->reconf_links &= ~BIT(link_id);
+		if (!mvif->reconf_links)
+			mvif->reconf_bcn_links = 0;
+	}
+	if (removed) {
+		mvif->reconf_stop_links &= ~BIT(link_id);
+		if (ended)
+			mvif->reconf_off_air_links |= BIT(link_id);
+		mvif->reconf_tbtt_links &= ~BIT(link_id);
+		timer = mvif->reconf_timer_links & BIT(link_id);
+		mvif->reconf_timer_links &= ~BIT(link_id);
+		if (mvif->reconf_timer_links)
+			timer = false;
+	}
+	mvif->reconf_bcn_links &= ~BIT(link_id);
+	mvif->reconf_wait_links &= ~BIT(link_id);
+	if (!mvif->reconf_wait_links)
+		mvif->reconf_start_tries = 0;
+	waiting = mvif->reconf_wait_links;
+	spin_unlock_bh(&dev->mt76.lock);
+
+	if (timer)
+		hrtimer_cancel(&mvif->reconf_timer);
+
+	if (!ended)
+		return;
+
+	/* the templates that waited for the start now start nothing */
+	if (wait_ended) {
+		hrtimer_cancel(&mvif->reconf_start_timer);
+		if (waiting)
+			queue_work(system_highpri_wq, &dev->reconf_work);
+	}
+	ieee80211_links_removed(vif, BIT(link_id));
+}
+
 static void
 mt7996_mcu_beacon_cont(struct mt7996_dev *dev,
 		       struct ieee80211_bss_conf *link_conf,
@@ -4442,26 +5480,27 @@ mt7996_mcu_beacon_cont(struct mt7996_dev *dev,
 	memcpy(buf + MT_TXD_SIZE, skb->data, skb->len);
 }
 
-int mt7996_mcu_add_beacon(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
-			  struct ieee80211_bss_conf *link_conf, bool enabled)
+static int
+__mt7996_mcu_add_beacon(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
+			struct ieee80211_bss_conf *link_conf,
+			struct mt7996_vif_link *link, bool enabled)
 {
+	struct mt76_phy *mphy = mt76_vif_link_phy(&link->mt76);
 	struct mt7996_dev *dev = mt7996_hw_dev(hw);
-	struct mt7996_vif_link *link = mt7996_vif_conf_link(dev, vif, link_conf);
-	struct mt76_phy *mphy = link ? mt76_vif_link_phy(&link->mt76) : NULL;
-	struct mt76_vif_link *mlink = link ? &link->mt76 : NULL;
+	struct mt76_vif_link *mlink = &link->mt76;
+	struct mt7996_mcu_ml_reconf reconf = {};
 	struct ieee80211_mutable_offsets offs;
 	struct ieee80211_tx_info *info;
+	struct sk_buff *again = NULL;
 	struct sk_buff *skb, *rskb;
 	struct tlv *tlv;
 	struct bss_bcn_content_tlv *bcn;
 	bool crit_update = false, cntdwn = false, keep = false, ambiguous;
 	int len, extra_len = 0, ret;
-
-	if (link_conf->nontransmitted)
-		return 0;
-
-	if (!mlink)
-		return -EINVAL;
+	unsigned int reconf_len;
+	u64 upload_tsf = 0;
+	u16 started = 0;
+	u32 phase, bi_us;
 
 	/* a later CSA needs a new template, also after a failed upload */
 	if (!link_conf->csa_active)
@@ -4509,9 +5548,13 @@ int mt7996_mcu_add_beacon(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 	cntdwn = !!offs.cntdwn_counter_offs[0];
 	crit_update = mt7996_mcu_beacon_crit_update(skb, vif);
 	mt7996_mcu_beacon_attlm(rskb, skb, vif, &offs);
+	mt7996_mcu_beacon_ml_reconf(dev, vif, link_conf, link, skb, &offs,
+				    &reconf);
 	keep = mt7996_mcu_beacon_crit_update_keep(dev, link_conf, link,
 						  crit_update,
-						  offs.crit_update_id, cntdwn);
+						  offs.crit_update_id, cntdwn,
+						  reconf.links | reconf.off_air |
+						  reconf.gone);
 	if (keep) {
 		struct ieee80211_mgmt *mgmt;
 
@@ -4525,21 +5568,113 @@ int mt7996_mcu_add_beacon(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 	} else if (crit_update) {
 		mt7996_mcu_beacon_crit_update_tlv(rskb, &offs);
 	}
+	if (reconf.links || reconf.off_air || reconf.gone)
+		mt7996_mcu_beacon_reconf_off_air(dev, vif, &reconf);
+	if (reconf.links &&
+	    mt7996_mcu_beacon_reconf_waits(dev, vif, link_conf->link_id,
+					   &reconf)) {
+		dev_kfree_skb(skb);
+		dev_kfree_skb(rskb);
+		return 0;
+	}
+	if (reconf.links)
+		started = mt7996_mcu_beacon_reconf_start(dev, vif, &reconf);
+	/* the timer command takes time, so the TSF that the start counts from
+	 * comes after it, and must still lie in the window
+	 */
+	if (started) {
+		phase = mt7996_mcu_beacon_reconf_phase(dev, vif, started,
+						       &upload_tsf, &bi_us);
+		if (mt7996_mcu_beacon_reconf_outside(phase, bi_us) &&
+		    mt7996_mcu_beacon_reconf_retry(dev, vif, link_conf->link_id,
+						   started)) {
+			dev_kfree_skb(skb);
+			dev_kfree_skb(rskb);
+			return 0;
+		}
+	}
+	if (!started)
+		mt7996_mcu_beacon_reconf_resume(dev, vif, link_conf, link,
+						&reconf);
+	reconf_len = rskb->len;
+	mt7996_mcu_beacon_ml_reconf_tlv(rskb, &reconf);
+	mt7996_mcu_beacon_reconf_count_set(&reconf, (u8 *)bcn + sizeof(*bcn) +
+					   MT_TXD_SIZE);
+	/* a deferred template and a refused tag end the command with no rerun,
+	 * and the other tags go up with the lengths that the handlers test
+	 */
+	if (reconf.links && !started) {
+		again = skb_copy(rskb, GFP_KERNEL);
+		if (again)
+			skb_trim(again, reconf_len);
+	}
 out:
 	dev_kfree_skb(skb);
+	/* the templates of the partner links must reach the firmware before
+	 * the TBTT that takes this one, so the template that starts a removal
+	 * goes up without a wait for its answer
+	 */
 	ret = mt7996_mcu_beacon_send(dev, link, rskb, crit_update,
 				     crit_update ? offs.crit_update_id : 0,
-				     keep, &ambiguous);
+				     keep, !started, &ambiguous);
+	if (ret == -EBUSY && again) {
+		dev_warn(dev->mt76.dev,
+			 "beacon template of link %u lost, sending it without removal entries\n",
+			 link_conf->link_id);
+		ret = mt7996_mcu_beacon_send(dev, link, again, crit_update,
+					     crit_update ? offs.crit_update_id : 0,
+					     keep, true, &ambiguous);
+		again = NULL;
+		reconf.links = 0;
+	}
+	dev_kfree_skb(again);
 	link->csa_bcn_uploaded = !ret && enabled && link_conf->csa_active;
 	if (!ret)
 		link->bcn_cntdwn = cntdwn;
+	if (ret && started &&
+	    mt7996_mcu_beacon_reconf_retry(dev, vif, link_conf->link_id,
+					   started))
+		started = 0;
+	if (started)
+		mt7996_mcu_beacon_reconf_arm(dev, vif, started, &reconf,
+					     upload_tsf);
+	if (!ret && reconf.links)
+		mt7996_mcu_beacon_reconf_set(dev, vif, link_conf->link_id);
+	if (!ret && !enabled)
+		mt7996_mcu_beacon_reconf_stop(dev, vif, link_conf->link_id,
+					      false);
 	if (ret || !ambiguous)
 		return ret;
 
 	/* the template again starts the critical update in the firmware, whose
 	 * next event then belongs to it
 	 */
-	return mt7996_mcu_add_beacon(hw, vif, link_conf, enabled);
+	return __mt7996_mcu_add_beacon(hw, vif, link_conf, link, enabled);
+}
+
+int mt7996_mcu_add_beacon(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
+			  struct ieee80211_bss_conf *link_conf, bool enabled)
+{
+	struct mt7996_dev *dev = mt7996_hw_dev(hw);
+	struct mt7996_vif_link *link = mt7996_vif_conf_link(dev, vif, link_conf);
+	struct mt76_phy *mphy;
+
+	if (link_conf->nontransmitted)
+		return 0;
+
+	if (!link)
+		return -EINVAL;
+
+	if (!enabled)
+		return __mt7996_mcu_add_beacon(hw, vif, link_conf, link, false);
+
+	/* a phy off channel stops its beacons, which drops their hold */
+	mphy = mt76_vif_link_phy(&link->mt76);
+	if ((!mphy || !mphy->offchannel) &&
+	    mt7996_mcu_beacon_reconf_held(dev, vif, link_conf->link_id))
+		return 0;
+
+	return __mt7996_mcu_add_beacon(hw, vif, link_conf, link, true);
 }
 
 int mt7996_mcu_beacon_inband_discov(struct mt7996_dev *dev,

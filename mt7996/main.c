@@ -579,6 +579,10 @@ void mt7996_vif_link_remove(struct mt76_phy *mphy, struct ieee80211_vif *vif,
 	if (mlink->wcid->offchannel) {
 		mt7996_vif_link_destroy(phy, link, vif, link_conf);
 	} else {
+		if (vif->type == NL80211_IFTYPE_AP)
+			mt7996_mcu_beacon_reconf_stop(phy->dev, vif, link_id,
+						      true);
+
 		if (vif->type == NL80211_IFTYPE_AP && ieee80211_vif_is_mld(vif)) {
 			mt7996_mcu_mld_reconf_stop_link(phy->dev, vif,
 							BIT(link_id));
@@ -717,6 +721,16 @@ static int mt7996_add_interface(struct ieee80211_hw *hw,
 	vif->offload_flags |= IEEE80211_OFFLOAD_ENCAP_4ADDR;
 	mvif->mt76.deflink_id = IEEE80211_LINK_UNSPECIFIED;
 
+	/* a hardware restart adds the interface again without a remove */
+	if (!mvif->reconf_dev) {
+		mvif->reconf_dev = dev;
+		hrtimer_setup(&mvif->reconf_timer, mt7996_mcu_mld_reconf_tbtt,
+			      CLOCK_BOOTTIME, HRTIMER_MODE_ABS_SOFT);
+		hrtimer_setup(&mvif->reconf_start_timer,
+			      mt7996_mcu_mld_reconf_window, CLOCK_BOOTTIME,
+			      HRTIMER_MODE_ABS_SOFT);
+	}
+
 out:
 	mutex_unlock(&dev->mt76.mutex);
 	if (err) {
@@ -757,6 +771,9 @@ static void mt7996_remove_interface(struct ieee80211_hw *hw,
 	struct mt7996_dev *dev = mt7996_hw_dev(hw);
 	struct mt7996_radio_data rdata = {};
 	int i;
+
+	hrtimer_cancel(&mvif->reconf_timer);
+	hrtimer_cancel(&mvif->reconf_start_timer);
 
 	mutex_lock(&dev->mt76.mutex);
 	mt7996_vif_links_destroy(dev, vif, mvif->mt76.valid_links, NULL);
@@ -3659,6 +3676,31 @@ mt7996_vif_link_roc_abort(struct mt7996_dev *dev, struct ieee80211_vif *vif)
 		mt76_abort_roc(phy);
 }
 
+static bool
+mt7996_can_start_ap_removal(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
+			    u16 links)
+{
+	unsigned long removed = links;
+	unsigned int link_id;
+
+	for_each_set_bit(link_id, &removed, IEEE80211_MLD_MAX_NUM_LINKS) {
+		struct ieee80211_bss_conf *link_conf;
+
+		link_conf = link_conf_dereference_protected(vif, link_id);
+		if (!link_conf)
+			continue;
+
+		/* a nontransmitted BSS has no template of its own, and its
+		 * removal is inside the Multiple BSSID element
+		 */
+		if (link_conf->nontransmitted ||
+		    !mt7996_mcu_mld_reconf_countable(link_conf))
+			return false;
+	}
+
+	return true;
+}
+
 static int
 mt7996_change_vif_links(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 			u16 old_links, u16 new_links,
@@ -3676,6 +3718,8 @@ mt7996_change_vif_links(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 		mt7996_vif_link_roc_abort(dev, vif);
 
 	mutex_lock(&dev->mt76.mutex);
+
+	mt7996_mcu_beacon_reconf_gone(dev, vif, old_links & ~new_links);
 
 	if (!old_links) {
 		int idx;
@@ -3827,6 +3871,7 @@ const struct ieee80211_ops mt7996_ops = {
 #if defined(CONFIG_NET_MEDIATEK_SOC_WED) || defined(CONFIG_MT7996_NPU)
 	.net_setup_tc = mt7996_net_setup_tc,
 #endif
+	.can_start_ap_removal = mt7996_can_start_ap_removal,
 	.change_vif_links = mt7996_change_vif_links,
 	.change_sta_links = mt7996_mac_sta_change_links,
 	.reconfig_complete = mt7996_reconfig_complete,
