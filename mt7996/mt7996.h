@@ -338,6 +338,7 @@ struct mt7996_sta {
 	u8 conn_state;
 	u16 peer_mld_links;
 	u16 fw_mld_idx;
+	u16 tx_released_links;
 	u8 eml_bands;
 
 	unsigned long flags;
@@ -406,11 +407,11 @@ struct mt7996_vif {
 	/* AP Removal Timer that the firmware counts, under mt76_dev.lock:
 	 * the removed links and the time of their timer, and the links whose
 	 * template with the Reconfiguration element the firmware holds, and
-	 * the expired links whose expiry mt7996_mcu_mld_reconf_work()
-	 * reports, and the links whose expiry it reported, until they go, and
-	 * the removed links without a channel whose end the driver reported,
-	 * until they go; the removal TBTT of the removed links, with the links
-	 * whose expiry is still due, also in the TSF of the link that it was
+	 * the expired links whose TX mt7996_mcu_mld_reconf_work() stops, and
+	 * the links whose TX it stopped, until they go, and the removed links
+	 * without a channel whose end the driver reported, until they go;
+	 * the removal TBTT of the removed links, with the links
+	 * whose TX stop is still due, also in the TSF of the link that it was
 	 * taken from; the links that the last timer command named with a BSS;
 	 * the links whose template that starts a removal waits for the next
 	 * TBTT of the removed link, with the removed links of that start, the
@@ -924,6 +925,8 @@ int mt7996_mcu_add_beacon(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 void mt7996_mcu_beacon_reconf_stop(struct mt7996_dev *dev,
 				   struct ieee80211_vif *vif,
 				   unsigned int link_id, bool removed);
+void mt7996_mcu_beacon_reconf_reset(struct mt7996_dev *dev,
+				    struct ieee80211_vif *vif);
 void mt7996_mcu_beacon_reconf_gone(struct mt7996_dev *dev,
 				   struct ieee80211_vif *vif, u16 links);
 bool mt7996_mcu_mld_reconf_countable(const struct ieee80211_bss_conf *link_conf);
@@ -1128,6 +1131,8 @@ void mt7996_mac_sta_remove_link(struct mt7996_dev *dev,
 				unsigned int link_id, bool flush);
 u16 mt7996_mac_sta_links(struct mt7996_dev *dev, struct ieee80211_vif *vif,
 			 struct ieee80211_sta *sta);
+void mt7996_sta_tx_links_release(struct mt7996_dev *dev,
+				 struct ieee80211_sta *sta, u16 links);
 u8 mt7996_sta_seclink_get(struct mt7996_dev *dev, struct mt7996_sta *msta);
 void mt7996_mac_add_twt_setup(struct ieee80211_hw *hw,
 			      struct ieee80211_sta *sta,

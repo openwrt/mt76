@@ -114,9 +114,18 @@ struct mt7996_mcu_mld_attlm_timeout_event {
 	u8 __rsv[2];
 } __packed;
 
+struct mt7996_mcu_mld_reconf_event {
+	__le16 tag;
+	__le16 len;
+	__le16 link_bitmap;
+	u8 bss_idx[3];
+	u8 __rsv[3];
+} __packed;
+
 enum {
 	UNI_EVENT_MLD_ATTLM_RES_RSP = 0x02,
 	UNI_EVENT_MLD_ATTLM_TIMEOUT = 0x03,
+	UNI_EVENT_MLD_RECONF_AP_REM_TIMER = 0x04,
 };
 
 enum {
