@@ -2668,10 +2668,14 @@ static void
 mt7996_mac_reset_vif_iter(void *data, u8 *mac, struct ieee80211_vif *vif)
 {
 	struct mt76_vif_link *mlink = (struct mt76_vif_link *)vif->drv_priv;
+	struct mt7996_vif *priv = (struct mt7996_vif *)vif->drv_priv;
 	struct mt76_vif_data *mvif = mlink->mvif;
 	struct mt7996_dev *dev = data;
 	int i;
 
+	/* a restart that fails calls no remove_interface for the interface */
+	hrtimer_cancel(&priv->reconf_timer);
+	hrtimer_cancel(&priv->reconf_start_timer);
 	/* the reloaded firmware has no mapping, and the restart can fail */
 	mt7996_mcu_mld_adv_ttlm_end(dev, vif, GFP_ATOMIC);
 

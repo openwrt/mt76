@@ -37,6 +37,10 @@ struct mt7996_mcu_uni_event {
 #define MT7996_MCU_CMD_BCN_TEMPLATE		BIT(22)
 /* host flag: the pending reset that refuses an L1 trigger takes its place */
 #define MT7996_MCU_CMD_L1_TRIGGER		BIT(23)
+/* the firmware ORs the results of the tags: a deferred template (0xc000009a)
+ * and a refused tag (0xc0000001) end the command with no rerun
+ */
+#define MT7996_MCU_STATUS_BCN_LOST		0xc000009b
 
 struct mt7996_mcu_thermal_ctrl {
 	u8 ctrl_id;
@@ -580,6 +584,20 @@ struct bss_bcn_crit_update_tlv {
 	u8 rsv[3];
 } __packed;
 
+struct bss_bcn_ml_reconf_offset {
+	__le16 ap_removal_timer_offs;
+	u8 bss_idx;
+	u8 __rsv;
+} __packed;
+
+struct bss_bcn_ml_reconf_tlv {
+	__le16 tag;
+	__le16 len;
+	u8 reconf_count;
+	u8 __rsv[3];
+	struct bss_bcn_ml_reconf_offset offset[];
+} __packed;
+
 #define MAX_ATTLM_NUM	1
 
 struct bss_bcn_attlm_offset_tlv {
@@ -858,6 +876,16 @@ struct mld_reconf_stop_link {
 	u8 bss_idx[16];
 } __packed;
 
+struct mld_reconf_timer {
+	__le16 tag;
+	__le16 len;
+	__le16 link_bitmap;
+	/* seconds to the expiry, by band */
+	__le16 to_sec[__MT_MAX_BAND];
+	u8 bss_idx[__MT_MAX_BAND];
+	u8 __rsv;
+} __packed;
+
 struct mld_attlm_req {
 	__le16 tag;
 	__le16 len;
@@ -1125,6 +1153,9 @@ enum {
 					 sizeof(struct bss_bcn_cntdwn_tlv) * 2 +	\
 					 sizeof(struct bss_bcn_mbss_tlv) +	\
 					 sizeof(struct bss_bcn_crit_update_tlv) + \
+					 sizeof(struct bss_bcn_ml_reconf_tlv) +	\
+					 sizeof(struct bss_bcn_ml_reconf_offset) * \
+					 __MT_MAX_BAND +			\
 					 sizeof(struct bss_bcn_attlm_offset_tlv))
 #define MT7996_MAX_BSS_OFFLOAD_SIZE	2048
 #define MT7996_MAX_BEACON_SIZE		(MT7996_MAX_BSS_OFFLOAD_SIZE - \
