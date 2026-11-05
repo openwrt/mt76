@@ -2502,7 +2502,7 @@ mt76_offchannel_send_nullfunc(struct mt76_offchannel_cb_data *data,
 	struct mt76_wcid *wcid;
 	struct sk_buff *skb;
 
-	skb = ieee80211_nullfunc_get(phy->hw, vif, link_id, true);
+	skb = ieee80211_nullfunc_get(phy->hw, vif, -1, true);
 	if (!skb)
 		return;
 
