@@ -21,6 +21,7 @@
 #define MT7996_DUP_WTBL_NUM		80
 
 #define MT7996_WATCHDOG_TIME		(HZ / 10)
+#define MT7996_AIRTIME_MISSED_MAX	4
 #define MT7996_RESET_TIMEOUT		(30 * HZ)
 #define MT7996_TSF_READ_TRIES		3
 #define MT7996_TSF_READ_SPAN_US		1000
@@ -301,7 +302,6 @@ struct mt7996_sta_link {
 	bool sta_rec_reserved;
 
 	struct list_head rc_list;
-	u32 airtime_ac[8];
 
 	int ack_signal;
 	struct ewma_avg_signal avg_ack_signal;
@@ -344,6 +344,10 @@ struct mt7996_sta {
 	unsigned long flags;
 	unsigned long wcid_flags;
 	u16 airtime_weight;
+
+	u32 airtime_seq;
+	u64 airtime_tx[IEEE80211_NUM_ACS];
+	u64 airtime_rx[IEEE80211_NUM_ACS];
 
 	u16 ba_tx_mask;
 	u16 ba_rx_mask;
@@ -598,6 +602,11 @@ struct mt7996_dev {
 		bool restart;
 	} recovery;
 
+	struct {
+		atomic_t missed;
+		u32 seq;
+	} airtime;
+
 	/* protects coredump data */
 	struct mutex dump_mutex;
 #ifdef CONFIG_DEV_COREDUMP
@@ -817,6 +826,18 @@ mt7996_sta_airtime_weight(struct mt7996_sta *msta)
 	 * the station is allocated, so a weight survives a restart
 	 */
 	return msta->airtime_weight ?: IEEE80211_DEFAULT_AIRTIME_WEIGHT;
+}
+
+static inline u8 mt7996_ac_to_tid(u8 ac)
+{
+	static const u8 ac_to_tid[] = {
+		[IEEE80211_AC_BE] = 0,
+		[IEEE80211_AC_BK] = 1,
+		[IEEE80211_AC_VI] = 4,
+		[IEEE80211_AC_VO] = 6
+	};
+
+	return ac_to_tid[ac];
 }
 
 static inline struct mt76_vif_link *
@@ -1123,9 +1144,6 @@ static inline bool mt7996_has_ext_eeprom(struct mt7996_dev *dev)
 
 void mt7996_mac_init(struct mt7996_dev *dev);
 u32 mt7996_mac_wtbl_lmac_addr(struct mt7996_dev *dev, u16 wcid, u8 dw);
-bool mt7996_mac_wtbl_update(struct mt7996_dev *dev, int idx, u32 mask);
-void mt7996_sta_link_airtime_clear(struct mt7996_dev *dev,
-				   struct mt7996_sta_link *msta_link);
 void mt7996_mac_reset_counters(struct mt7996_phy *phy);
 void mt7996_mac_cca_stats_reset(struct mt7996_phy *phy);
 void mt7996_mac_enable_nf(struct mt7996_dev *dev, u8 band);
