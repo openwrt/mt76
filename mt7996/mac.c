@@ -2672,6 +2672,9 @@ mt7996_mac_reset_vif_iter(void *data, u8 *mac, struct ieee80211_vif *vif)
 	struct mt7996_dev *dev = data;
 	int i;
 
+	/* the reloaded firmware has no mapping, and the restart can fail */
+	mt7996_mcu_mld_adv_ttlm_end(dev, vif, GFP_ATOMIC);
+
 	rcu_read_lock();
 	for (i = 0; i < ARRAY_SIZE(mvif->link); i++) {
 
