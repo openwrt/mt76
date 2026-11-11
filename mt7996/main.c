@@ -1470,7 +1470,7 @@ void mt7996_mac_sta_remove_link(struct mt7996_dev *dev,
 	if (msta_link->wcid.link_valid) {
 		mt7996_sta_deflink_release(dev, sta, link_id);
 		msta_link->wcid.link_valid = false;
-		/* the firmware keeps the link pair of its last MLD setup */
+		/* odd TIDs leave on the default link until another link joins */
 		if (msta->seclink_id == link_id)
 			msta->seclink_id = msta->deflink_id;
 	}
@@ -2822,6 +2822,7 @@ static void mt7996_sta_statistics(struct ieee80211_hw *hw,
 		sinfo->filled |= BIT_ULL(NL80211_STA_INFO_TX_BITRATE);
 	}
 
+	/* a TX free names the wcid of the TXD, one of the PEER_MLD pair */
 	for (link_id = 0; link_id < ARRAY_SIZE(msta->link); link_id++) {
 		struct mt7996_sta_link *iter = mt7996_sta_link(msta, link_id);
 

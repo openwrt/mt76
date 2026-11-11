@@ -894,27 +894,64 @@ mt7996_mac_write_txwi_80211(struct mt7996_dev *dev, __le32 *txwi,
 		txwi[6] |= cpu_to_le32(MT_TXD6_DIS_MAT);
 }
 
+static u8
+mt7996_sta_tx_primary_get(struct mt7996_sta *msta)
+{
+	return msta->peer_mld_links ? msta->fw_mld_link_id : msta->deflink_id;
+}
+
+static u8
+mt7996_sta_tx_secondary_get(struct mt7996_sta *msta)
+{
+	return msta->peer_mld_links ? msta->fw_sec_link_id : msta->seclink_id;
+}
+
 /* The WLAN_IDX in the TXD and TXP must belong to the primary or secondary
- * link of an MLD station; any other link id can make the firmware spin when
- * that link is in powersave. Completion events carry the same index, so the
- * wcid used for status tracking and accounting must match it
+ * link of PEER_MLD_INFO: the firmware pauses the queues of those two alone,
+ * and no later MLD setup changes them. Both stay the pair while the PEER_MLD
+ * description is valid, also after mac80211 removed the link of one of them.
+ * Completion events carry the same index, so the wcid used for status
+ * tracking and accounting must match it
  */
 struct mt76_wcid *mt7996_get_tx_wcid(struct mt76_wcid *wcid)
 {
 	struct mt7996_sta_link *msta_link;
 	struct mt7996_sta *msta;
+	u8 primary;
 
 	if (!wcid->sta)
 		return wcid;
 
 	msta_link = container_of(wcid, struct mt7996_sta_link, wcid);
 	msta = msta_link->sta;
-
-	if (!msta || wcid->link_id == msta->seclink_id ||
-	    wcid->link_id == msta->deflink_id)
+	if (!msta)
 		return wcid;
 
-	msta_link = mt7996_sta_link(msta, msta->deflink_id);
+	primary = mt7996_sta_tx_primary_get(msta);
+	if (wcid->link_id == mt7996_sta_tx_secondary_get(msta) ||
+	    wcid->link_id == primary)
+		return wcid;
+
+	msta_link = mt7996_sta_link(msta, primary);
+	if (msta_link)
+		return &msta_link->wcid;
+
+	return wcid;
+}
+
+static struct mt76_wcid *
+mt7996_sta_tx_tid_wcid(struct mt7996_sta *msta, struct mt76_wcid *wcid,
+		       u8 tid)
+{
+	struct mt7996_sta_link *msta_link;
+	u8 link_id;
+
+	if (tid % 2)
+		link_id = mt7996_sta_tx_secondary_get(msta);
+	else
+		link_id = mt7996_sta_tx_primary_get(msta);
+
+	msta_link = mt7996_sta_link(msta, link_id);
 	if (msta_link)
 		return &msta_link->wcid;
 
@@ -1080,6 +1117,7 @@ int mt7996_tx_prepare_skb(struct mt76_dev *mdev, void *txwi_ptr,
 	__le32 *ptr = (__le32 *)txwi_ptr;
 	u8 *txwi = (u8 *)txwi_ptr;
 	bool host_txd, fixed_link;
+	int tid = -1;
 	u8 link_id;
 
 	if (unlikely(tx_info->skb->len <= ETH_HLEN))
@@ -1104,8 +1142,7 @@ int mt7996_tx_prepare_skb(struct mt76_dev *mdev, void *txwi_ptr,
 	if ((is_8023 || ieee80211_is_data_qos(hdr->frame_control)) && sta && sta->mlo &&
 	    link_id == IEEE80211_LINK_UNSPECIFIED &&
 	    likely(tx_info->skb->protocol != cpu_to_be16(ETH_P_PAE))) {
-		u8 tid = tx_info->skb->priority & IEEE80211_QOS_CTL_TID_MASK;
-
+		tid = tx_info->skb->priority & IEEE80211_QOS_CTL_TID_MASK;
 		link_id = (tid % 2) ? msta->seclink_id : msta->deflink_id;
 	}
 
@@ -1170,7 +1207,10 @@ int mt7996_tx_prepare_skb(struct mt76_dev *mdev, void *txwi_ptr,
 					   tx_info->buf[1].len, DMA_TO_DEVICE);
 	}
 
-	wcid = mt7996_get_tx_wcid(wcid);
+	if (tid >= 0)
+		wcid = mt7996_sta_tx_tid_wcid(msta, wcid, tid);
+	else
+		wcid = mt7996_get_tx_wcid(wcid);
 
 	/* mt76_tx_status_skb_add() clears info->control.flags */
 	host_txd = !is_8023 ||
@@ -1455,11 +1495,15 @@ mt7996_mac_tx_free(struct mt7996_dev *dev, void *data, int len)
 				goto next;
 			}
 
+			msta = (struct mt7996_sta *)sta->drv_priv;
 			link_sta = rcu_dereference(sta->link[wcid->link_id]);
+			/* the pair of PEER_MLD keeps the wcid of a removed link */
+			if (!link_sta &&
+			    msta->deflink_id < IEEE80211_MLD_MAX_NUM_LINKS)
+				link_sta = rcu_dereference(sta->link[msta->deflink_id]);
 			if (!link_sta)
 				goto next;
 
-			msta = (struct mt7996_sta *)sta->drv_priv;
 			valid_links = sta->valid_links ?: BIT(0);
 
 			/* For MLD STA, add all link's wcid to sta_poll_list */
