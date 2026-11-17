@@ -1332,8 +1332,10 @@ void mt76_wcid_key_setup(struct mt76_dev *dev, struct mt76_wcid *wcid,
 {
 	int i;
 
-	if (key && !(key->flags & IEEE80211_KEY_FLAG_PAIRWISE))
+	if (key && !(key->flags & IEEE80211_KEY_FLAG_PAIRWISE)) {
 		mt76_wcid_group_key_setup(wcid, key);
+		return;
+	}
 
 	mt76_wcid_key_link_setup(wcid, key);
 	if (!key || !mt76_key_has_rx_pn(key))
@@ -1560,7 +1562,6 @@ void mt76_check_ccmp_pn(struct sk_buff *skb)
 	struct mt76_wcid *wcid = status->wcid;
 	struct ieee80211_hdr *hdr;
 	int security_idx;
-	bool group;
 	u8 *rx_pn;
 	int ret;
 
@@ -1573,10 +1574,9 @@ void mt76_check_ccmp_pn(struct sk_buff *skb)
 	if (status->skip_pn_check)
 		return;
 
-	if (!wcid)
+	if (!wcid || (!status->group && !wcid->rx_check_pn))
 		return;
 
-	group = status->group && wcid->rx_group_pn;
 	security_idx = status->qos_ctl & IEEE80211_QOS_CTL_TID_MASK;
 	if (status->flag & RX_FLAG_8023)
 		goto skip_hdr_check;
@@ -1592,9 +1592,11 @@ void mt76_check_ccmp_pn(struct sk_buff *skb)
 			return;
 	}
 
-	/* group state has no counter for Management frames */
-	if (ieee80211_is_mgmt(hdr->frame_control))
-		group = false;
+	/* an encrypted group addressed Management frame is a mesh group
+	 * privacy Action frame, and a mesh vif keeps no group counters
+	 */
+	if (status->group && ieee80211_is_mgmt(hdr->frame_control))
+		return;
 
 	/* IEEE 802.11-2020, 12.5.3.4.4 "PN and replay detection" c):
 	 *
@@ -1608,17 +1610,15 @@ void mt76_check_ccmp_pn(struct sk_buff *skb)
 
 skip_hdr_check:
 	/* the links of an MLD peer share one PN space per pairwise key */
-	if (group) {
+	if (status->group) {
 		rx_pn = mt76_rx_group_pn(status, security_idx);
-	} else if (wcid->rx_check_pn) {
+	} else {
 		struct mt76_wcid *pn_wcid = mt76_wcid_primary(wcid);
 
 		rx_pn = pn_wcid->rx_key_pn[security_idx];
 		if (security_idx == IEEE80211_NUM_TIDS &&
 		    pn_wcid->rx_mgmt_pn.enabled)
 			mgmt_pn = &pn_wcid->rx_mgmt_pn;
-	} else {
-		return;
 	}
 	if (!rx_pn)
 		return;

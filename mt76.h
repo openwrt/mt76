@@ -1691,26 +1691,12 @@ mt76_key_has_rx_pn(struct ieee80211_key_conf *key)
 	}
 }
 
-static inline bool
-mt76_key_is_bip(struct ieee80211_key_conf *key)
-{
-	switch (key->cipher) {
-	case WLAN_CIPHER_SUITE_AES_CMAC:
-	case WLAN_CIPHER_SUITE_BIP_CMAC_256:
-	case WLAN_CIPHER_SUITE_BIP_GMAC_128:
-	case WLAN_CIPHER_SUITE_BIP_GMAC_256:
-		return true;
-	default:
-		return false;
-	}
-}
-
 static inline void
 mt76_wcid_key_link_setup(struct mt76_wcid *wcid,
 			 struct ieee80211_key_conf *key)
 {
-	/* an IGTK or BIGTK shares the wcid of the GTK */
-	if (key && mt76_key_is_bip(key))
+	/* the RX PN state of a group key is kept in the vif link */
+	if (key && !(key->flags & IEEE80211_KEY_FLAG_PAIRWISE))
 		return;
 
 	wcid->rx_check_pn = key && mt76_key_has_rx_pn(key);
