@@ -1640,16 +1640,39 @@ mt7996_mcu_cmd_answered(int err)
 static int
 mt7996_mac_sta_rec_finish(struct mt7996_dev *dev, struct ieee80211_vif *vif,
 			  struct ieee80211_sta *sta,
-			  struct mt7996_sta_link *msta_link)
+			  struct mt7996_sta_link *msta_link,
+			  struct mt7996_vif_link *mld_link)
 {
 	unsigned int link_id = msta_link->wcid.link_id;
 	struct ieee80211_bss_conf *link_conf;
 	struct ieee80211_link_sta *link_sta;
 	struct mt7996_vif_link *link;
+	int err;
 
 	link = mt7996_vif_link(dev, vif, link_id);
 	if (!link)
 		return -ENOLINK;
+
+	if (sta->mlo) {
+		struct mt7996_vif_link *off_link = link;
+
+		err = mt7996_mcu_sta_rec_check(dev, link, msta_link);
+		if (err)
+			return err == -ENOENT ? 0 : err;
+
+		if (sta->valid_links && !msta_link->wcid.link_valid)
+			off_link = mld_link;
+		if (!off_link)
+			return -ENOLINK;
+
+		err = mt7996_mcu_teardown_mld_sta(dev, off_link, msta_link);
+		if (err)
+			return err;
+
+		err = mt7996_mcu_sta_rec_check(dev, link, msta_link);
+		if (err)
+			return err == -ENOENT ? 0 : err;
+	}
 
 	link_conf = link_conf_dereference_protected(vif, link_id);
 	link_sta = link_sta_dereference_protected(sta, link_id);
@@ -1669,8 +1692,8 @@ mt7996_mac_sta_rec_teardown(struct mt7996_dev *dev, struct ieee80211_vif *vif,
 	struct mt7996_vif_link *link, *rec_vif_link = NULL;
 	unsigned long active = 0;
 	unsigned int link_id;
-	int err = -ENOENT;
-	bool answered;
+	int err = 0;
+	bool sent;
 
 	for (link_id = 0; link_id < ARRAY_SIZE(msta->link); link_id++) {
 		msta_link = mt7996_sta_link_protected(dev, msta, link_id);
@@ -1694,13 +1717,14 @@ mt7996_mac_sta_rec_teardown(struct mt7996_dev *dev, struct ieee80211_vif *vif,
 
 	if (rec_link && sta->mlo)
 		err = mt7996_mcu_teardown_mld_sta(dev, rec_vif_link, rec_link);
-	else if (rec_link)
-		err = mt7996_mac_sta_rec_finish(dev, vif, sta, rec_link);
+	sent = mt7996_mcu_cmd_answered(err);
 
-	answered = mt7996_mcu_cmd_answered(err);
 	for_each_set_bit(link_id, &active, IEEE80211_MLD_MAX_NUM_LINKS) {
 		msta_link = mt7996_sta_link_protected(dev, msta, link_id);
-		if (!answered) {
+		if (sent)
+			err = mt7996_mac_sta_rec_finish(dev, vif, sta, msta_link,
+							rec_vif_link);
+		if (err) {
 			dev_warn(dev->mt76.dev,
 				 "wcid %d: STA_REC teardown not sent: %d\n",
 				 msta_link->wcid.idx, err);
