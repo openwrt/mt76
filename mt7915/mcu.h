@@ -65,7 +65,7 @@ struct mt7915_mcu_ps_notify {
 	u8 wtbl_lower;
 	u8 ps_bit;
 	u8 wtbl_higher;
-	u8 path;
+	u8 limit;
 } __packed;
 
 struct mt7915_mcu_ps_notify_v2 {
@@ -73,14 +73,14 @@ struct mt7915_mcu_ps_notify_v2 {
 
 	__le16 wtbl_lower;
 	__le16 wtbl_higher;
-	__le16 path;
+	__le16 limit;
 	u8 ps_bit;
 	u8 rsv;
 } __packed;
 
 enum {
-	MT7915_PS_SYNC_TWT_MANY = 0x08,
-	MT7915_PS_SYNC_TWT = 0x80,
+	MT7915_PS_LIMIT_TWT_MANY = 0x08,
+	MT7915_PS_LIMIT_TWT = 0x80,
 };
 
 struct mt7915_mcu_rdd_report {

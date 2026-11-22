@@ -429,7 +429,7 @@ mt7915_mcu_rx_ps_sync(struct mt7915_dev *dev, struct sk_buff *skb)
 	struct mt7915_mcu_ps_notify_v2 *p2 = (void *)skb->data;
 	struct mt7915_mcu_ps_notify *p = (void *)skb->data;
 	struct mt76_wcid *wcid;
-	u16 wcid_idx, path;
+	u16 wcid_idx, limit;
 	bool v2, ps;
 
 	/* the mt7986 and mt7981 firmware send the longer v2 layout */
@@ -442,23 +442,27 @@ mt7915_mcu_rx_ps_sync(struct mt7915_dev *dev, struct sk_buff *skb)
 		wcid_idx = le16_to_cpu(p2->wtbl_lower) |
 			   (le16_to_cpu(p2->wtbl_higher) << 8);
 		ps = p2->ps_bit;
-		path = le16_to_cpu(p2->path);
+		limit = le16_to_cpu(p2->limit);
 	} else {
 		wcid_idx = p->wtbl_lower | (p->wtbl_higher << 8);
 		ps = p->ps_bit;
-		path = p->path;
+		limit = p->limit;
 	}
 
 	wcid = mt76_wcid_ptr(dev, wcid_idx);
 	if (!wcid || !wcid_to_sta(wcid))
 		return;
 
-	if (path == MT7915_PS_SYNC_TWT || path == MT7915_PS_SYNC_TWT_MANY) {
+	if (limit == MT7915_PS_LIMIT_TWT || limit == MT7915_PS_LIMIT_TWT_MANY) {
+		if (v2)
+			mt76_wcid_tx_limit_set(&dev->mt76, wcid, ps ? limit : 0);
 		if (ps)
 			mt7915_mac_sta_ps_transition(dev, wcid, false);
 		return;
 	}
 
+	if (!ps)
+		mt76_wcid_tx_limit_set(&dev->mt76, wcid, 0);
 	mt7915_mac_sta_ps_transition(dev, wcid, ps);
 }
 
@@ -1898,8 +1902,13 @@ out:
 
 	ret = mt76_mcu_skb_send_msg(&dev->mt76, skb,
 				    MCU_EXT_CMD(STA_REC_UPDATE), true);
-	if (ret || conn_state == CONN_STATE_DISCONNECT)
+	if (ret)
 		return ret;
+
+	mt76_wcid_tx_limit_set(&dev->mt76, &msta->wcid, 0);
+
+	if (conn_state == CONN_STATE_DISCONNECT)
+		return 0;
 
 	mt7915_mcu_add_group(dev, vif, sta);
 
