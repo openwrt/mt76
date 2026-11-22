@@ -2666,7 +2666,7 @@ mt7996_mac_reset_sta_iter(void *data, struct ieee80211_sta *sta)
 	}
 
 	/* mac80211 programs the streams again after the restart */
-	mt7996_sta_scs_free(msta);
+	mt7996_sta_scs_free(dev, msta);
 }
 
 void mt7996_mac_sta_ps_update(struct mt7996_dev *dev, struct mt7996_sta *msta)
