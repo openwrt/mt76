@@ -594,6 +594,11 @@ struct mt76_hw_cap {
 #define MT_DRV_TX_INFLIGHT_LIMIT	BIT(9)
 #define MT_DRV_RX_MGMT_PN_GAPS		BIT(10)
 
+/* tx_prepare_skb returns it for a frame that the driver does not send. The
+ * queue frees the frame as for an error, and the TX burst goes on.
+ */
+#define MT76_TX_DROPPED		(-ECANCELED)
+
 struct mt76_driver_ops {
 	u32 drv_flags;
 	u32 survey_flags;
