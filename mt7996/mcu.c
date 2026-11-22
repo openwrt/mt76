@@ -1400,8 +1400,125 @@ struct mt7996_mld_attlm_data {
 	u8 idx;
 };
 
+static void mt7996_mcu_mld_attlm_cntdwn_arm(struct mt7996_vif *mvif)
+{
+	u64 now = ktime_get_boottime_ns(), next = U64_MAX;
+	unsigned long links = mvif->attlm_cntdwn_links;
+	unsigned int link_id;
+
+	for_each_set_bit(link_id, &links, IEEE80211_MLD_MAX_NUM_LINKS) {
+		u64 end = mvif->attlm_cntdwn_end[link_id];
+
+		if (end <= now && !(mvif->attlm_stop_links & BIT(link_id)))
+			continue;
+
+		next = min(next, end);
+	}
+
+	if (next != U64_MAX)
+		hrtimer_start(&mvif->attlm_cntdwn_timer, ns_to_ktime(next),
+			      HRTIMER_MODE_ABS_SOFT);
+}
+
+static u16 mt7996_mcu_mld_attlm_cntdwn_clear(struct mt7996_vif *mvif, u16 links)
+{
+	u16 held = mvif->attlm_hold_links & links;
+
+	mvif->attlm_cntdwn_links &= ~links;
+	mvif->attlm_hold_links &= ~held;
+	WRITE_ONCE(mvif->attlm_stop_links, mvif->attlm_stop_links & ~held);
+
+	return held;
+}
+
+void mt7996_mcu_mld_attlm_cntdwn_reset(struct mt7996_dev *dev,
+				       struct mt7996_vif *mvif, u16 links)
+{
+	spin_lock_bh(&dev->mt76.lock);
+	mt7996_mcu_mld_attlm_cntdwn_clear(mvif, links);
+	spin_unlock_bh(&dev->mt76.lock);
+}
+
+enum hrtimer_restart mt7996_mcu_mld_attlm_cntdwn_end(struct hrtimer *timer)
+{
+	struct mt7996_vif *mvif = container_of(timer, struct mt7996_vif,
+					       attlm_cntdwn_timer);
+	struct ieee80211_vif *vif = container_of((void *)mvif,
+						 struct ieee80211_vif,
+						 drv_priv);
+	unsigned long ended = 0, released, upload = 0;
+	struct mt7996_dev *dev = mvif->reconf_dev;
+	u64 now = ktime_get_boottime_ns();
+	unsigned int link_id;
+	unsigned long links;
+
+	spin_lock(&dev->mt76.lock);
+	links = mvif->attlm_cntdwn_links & mvif->attlm_stop_links;
+	for_each_set_bit(link_id, &links, IEEE80211_MLD_MAX_NUM_LINKS)
+		if (mvif->attlm_cntdwn_end[link_id] <= now)
+			ended |= BIT(link_id);
+	released = mt7996_mcu_mld_attlm_cntdwn_clear(mvif, ended);
+	mt7996_mcu_mld_attlm_cntdwn_arm(mvif);
+	spin_unlock(&dev->mt76.lock);
+
+	rcu_read_lock();
+	for_each_set_bit(link_id, &ended, IEEE80211_MLD_MAX_NUM_LINKS) {
+		struct ieee80211_bss_conf *link_conf;
+
+		link_conf = rcu_dereference(vif->link_conf[link_id]);
+		if (!link_conf)
+			continue;
+
+		if (link_conf->csa_active)
+			ieee80211_csa_finish(vif, link_id);
+		else if (link_conf->color_change_active)
+			ieee80211_color_change_finish(vif, link_id);
+		else if (released & BIT(link_id))
+			upload |= BIT(link_id);
+	}
+	rcu_read_unlock();
+
+	if (!upload)
+		return HRTIMER_NORESTART;
+
+	spin_lock(&dev->mt76.lock);
+	mvif->attlm_bcn_links |= upload;
+	spin_unlock(&dev->mt76.lock);
+	queue_work(system_highpri_wq, &dev->attlm_work);
+
+	return HRTIMER_NORESTART;
+}
+
+/* the links on which the firmware pauses the MLD stations with reason 10 */
+static u16
+mt7996_mcu_mld_attlm_paused_links(struct mt7996_dev *dev,
+				  struct mt7996_vif *mvif)
+{
+	u16 links = 0;
+
+	spin_lock_bh(&dev->mt76.lock);
+	if (mvif->attlm_disc_off)
+		links = mvif->attlm_disc_off | mvif->attlm_links;
+	spin_unlock_bh(&dev->mt76.lock);
+
+	return links;
+}
+
+static void mt7996_mcu_mld_attlm_stop_end(struct mt7996_vif *mvif)
+{
+	u16 hold = mvif->attlm_stop_links & mvif->attlm_cntdwn_links;
+
+	mvif->attlm_hold_links |= hold;
+	mvif->attlm_bcn_links |= mvif->attlm_stop_links & ~hold;
+	mvif->attlm_disc_sync |= mvif->attlm_disc_off;
+	WRITE_ONCE(mvif->attlm_stop_links, hold);
+	mvif->attlm_disc_off = 0;
+	mvif->attlm_disc_links = 0;
+	mvif->attlm_links = 0;
+}
+
 /* the end of a mapping is reported once, by the first of the end event, the
- * full reset and the interface add
+ * end timer, the full reset and the interface add
  */
 static u64 mt7996_mcu_mld_attlm_cookie_take(struct mt7996_vif *mvif)
 {
@@ -1421,25 +1538,39 @@ mt7996_mcu_mld_attlm_step(struct mt7996_dev *dev, struct ieee80211_vif *vif,
 	struct cfg80211_adv_ttlm_event event = {
 		.cmd = cmd,
 	};
+	u16 bcn_links;
 
+	/* the firmware stops the Beacons and the group frames of the BSS of
+	 * the request alone, and the in-band discovery frames of no link
+	 */
 	spin_lock_bh(&dev->mt76.lock);
 	if (cmd == NL80211_CMD_ADV_TTLM_ESTABLISHED) {
 		if (!mvif->attlm_cancelled)
 			event.cookie = mvif->attlm_cookie;
 		event.tbtt_boottime = mvif->attlm_tbtt_boottime;
+		mvif->attlm_bcn_links |= mvif->attlm_links;
+		WRITE_ONCE(mvif->attlm_stop_links,
+			   mvif->attlm_links | mvif->attlm_hold_links);
+		mvif->attlm_hold_links &= ~mvif->attlm_links;
+		mvif->attlm_disc_sync |= mvif->attlm_disc_links;
+		mvif->attlm_disc_off = mvif->attlm_disc_links;
+		mvif->attlm_eht_pause = true;
+		mt7996_mcu_mld_attlm_cntdwn_arm(mvif);
 	}
 	if (cmd == NL80211_CMD_ADV_TTLM_ENDED) {
 		event.cookie = mt7996_mcu_mld_attlm_cookie_take(mvif);
 		mvif->attlm_end_boottime = 0;
 		mvif->attlm_ttlm_resend = true;
+		mt7996_mcu_mld_attlm_stop_end(mvif);
 	}
+	bcn_links = mvif->attlm_bcn_links | mvif->attlm_disc_sync;
 	spin_unlock_bh(&dev->mt76.lock);
 
 	/* the end of the mapping in the firmware also lifts the pause of a
 	 * negotiated mapping on the links it disabled
 	 */
-	if (cmd == NL80211_CMD_ADV_TTLM_ENDED)
-		queue_work(system_highpri_wq, &dev->attlm_end_work);
+	if (cmd == NL80211_CMD_ADV_TTLM_ENDED || bcn_links)
+		queue_work(system_highpri_wq, &dev->attlm_work);
 
 	/* a cancelled mapping runs on in the firmware until its end, which
 	 * cfg80211 still waits for
@@ -1455,7 +1586,7 @@ mt7996_mcu_mld_attlm_notify(void *priv, u8 *mac, struct ieee80211_vif *vif)
 {
 	struct mt7996_vif *mvif = (struct mt7996_vif *)vif->drv_priv;
 	struct mt7996_mld_attlm_data *data = priv;
-	bool match, early;
+	bool match, early, stale_end;
 
 	if (vif->type != NL80211_IFTYPE_AP || !ieee80211_vif_is_mld(vif) ||
 	    !ether_addr_equal(vif->addr, data->mld_addr))
@@ -1468,7 +1599,16 @@ mt7996_mcu_mld_attlm_notify(void *priv, u8 *mac, struct ieee80211_vif *vif)
 		mvif->attlm_early_switch = true;
 	if (early && data->cmd == NL80211_CMD_ADV_TTLM_ENDED)
 		mvif->attlm_early_end = true;
+	/* the end timer can end a mapping before the firmware lifts the
+	 * pause of its negotiated mappings
+	 */
+	stale_end = !match && data->cmd == NL80211_CMD_ADV_TTLM_ENDED;
+	if (stale_end)
+		mvif->attlm_ttlm_resend = true;
 	spin_unlock_bh(&data->dev->mt76.lock);
+
+	if (stale_end)
+		queue_work(system_highpri_wq, &data->dev->attlm_work);
 
 	if (match && !early)
 		mt7996_mcu_mld_attlm_step(data->dev, vif, data->cmd);
@@ -1504,23 +1644,53 @@ mt7996_mcu_mld_attlm_timeout(struct mt7996_dev *dev, const u8 *mld_addr,
 						   mt7996_mcu_mld_attlm_notify, &data);
 }
 
-struct mt7996_mld_attlm_end_data {
+struct mt7996_mld_attlm_eht_data {
 	struct mt7996_dev *dev;
 	struct ieee80211_vif *vif;
+	unsigned long eht_links;
+	bool ttlm;
 };
 
 static void
-mt7996_mcu_mld_attlm_end_sta_iter(void *priv, struct ieee80211_sta *sta)
+mt7996_mcu_mld_attlm_eht_sta_iter(void *priv, struct ieee80211_sta *sta)
 {
 	struct mt7996_sta *msta = (struct mt7996_sta *)sta->drv_priv;
-	struct mt7996_mld_attlm_end_data *data = priv;
+	struct mt7996_mld_attlm_eht_data *data = priv;
 
 	if (msta->vif != (struct mt7996_vif *)data->vif->drv_priv ||
-	    !sta->mlo || !msta->neg_ttlm.valid)
+	    !sta->mlo)
 		return;
 
-	mt7996_mcu_peer_mld_ttlm_req(data->dev, data->vif, sta,
-				     &msta->neg_ttlm);
+	mt7996_mcu_sta_eht_update(data->dev, data->vif, sta, data->eht_links);
+
+	if (data->ttlm && msta->neg_ttlm.valid)
+		mt7996_mcu_peer_mld_ttlm_req(data->dev, data->vif, sta,
+					     &msta->neg_ttlm);
+}
+
+static void
+mt7996_mcu_mld_attlm_beacons(struct mt7996_dev *dev, struct ieee80211_vif *vif,
+			     unsigned long links, unsigned long disc_links)
+{
+	struct ieee80211_hw *hw = mt76_hw(dev);
+	unsigned int link_id;
+
+	for_each_set_bit(link_id, &links, IEEE80211_MLD_MAX_NUM_LINKS) {
+		struct ieee80211_bss_conf *link_conf;
+
+		link_conf = link_conf_dereference_protected(vif, link_id);
+		if (link_conf && link_conf->enable_beacon)
+			mt7996_mcu_add_beacon(hw, vif, link_conf, true);
+	}
+
+	for_each_set_bit(link_id, &disc_links, IEEE80211_MLD_MAX_NUM_LINKS) {
+		struct mt7996_vif_link *link = mt7996_vif_link(dev, vif, link_id);
+		struct ieee80211_bss_conf *link_conf;
+
+		link_conf = link_conf_dereference_protected(vif, link_id);
+		if (link_conf && link)
+			mt7996_mcu_beacon_inband_discov(dev, link_conf, link);
+	}
 }
 
 /* the time to the end of the mapping in the firmware, in ns; a link with no
@@ -1530,32 +1700,88 @@ static s64
 mt7996_mcu_mld_attlm_end_rest(struct mt7996_dev *dev, struct ieee80211_vif *vif)
 {
 	struct mt7996_vif *mvif = (struct mt7996_vif *)vif->drv_priv;
+	u64 end, end_bound, end_tsf, now;
+	u8 link_id, band_idx, omac_idx;
 	struct mt7996_vif_link *link;
-	u64 end, end_tsf;
-	u8 link_id;
+	s64 rest;
 
 	spin_lock_bh(&dev->mt76.lock);
 	end = mvif->attlm_end_boottime;
+	end_bound = mvif->attlm_end_bound;
 	end_tsf = mvif->attlm_end_tsf;
 	link_id = mvif->attlm_ref_link;
+	band_idx = mvif->attlm_ref_band;
+	omac_idx = mvif->attlm_ref_omac;
 	spin_unlock_bh(&dev->mt76.lock);
 
 	if (!end)
 		return 0;
 
+	/* the mapping belongs to the BSS of the request in the firmware */
 	link = mt7996_vif_link(dev, vif, link_id);
-	if (link && mt7996_vif_link_phy(link))
-		return (s64)(end_tsf - __mt7996_get_tsf(mt76_hw(dev), link)) *
-		       NSEC_PER_USEC;
+	if (!link || link->mt76.band_idx != band_idx ||
+	    link->mt76.omac_idx != omac_idx)
+		return 0;
 
-	return (s64)(end - ktime_get_boottime_ns());
+	now = ktime_get_boottime_ns();
+	if (mt7996_vif_link_phy(link))
+		rest = (s64)(end_tsf - __mt7996_get_tsf(mt76_hw(dev), link)) *
+		       NSEC_PER_USEC;
+	else
+		rest = (s64)(end - now);
+
+	return min_t(s64, rest, (s64)(end_bound - now));
 }
 
-void mt7996_mcu_mld_attlm_end_work(struct work_struct *work)
+/* the end event can get lost, so the driver stop of the disabled links and
+ * the mapping for cfg80211 also end at the end time, and the negotiated
+ * mappings go to the firmware again
+ */
+static void
+mt7996_mcu_mld_attlm_end_check(struct mt7996_dev *dev,
+			       struct ieee80211_vif *vif)
+{
+	struct mt7996_vif *mvif = (struct mt7996_vif *)vif->drv_priv;
+	struct cfg80211_adv_ttlm_event event = {
+		.cmd = NL80211_CMD_ADV_TTLM_ENDED,
+	};
+	bool check;
+	s64 rest;
+
+	spin_lock_bh(&dev->mt76.lock);
+	check = mvif->attlm_end_check;
+	mvif->attlm_end_check = false;
+	spin_unlock_bh(&dev->mt76.lock);
+
+	if (!check)
+		return;
+
+	rest = mt7996_mcu_mld_attlm_end_rest(dev, vif);
+	if (rest > 0) {
+		hrtimer_start(&mvif->attlm_end_timer,
+			      ns_to_ktime(ktime_get_boottime_ns() + rest),
+			      HRTIMER_MODE_ABS_SOFT);
+		return;
+	}
+
+	spin_lock_bh(&dev->mt76.lock);
+	if (mvif->attlm_end_boottime) {
+		mt7996_mcu_mld_attlm_stop_end(mvif);
+		event.cookie = mt7996_mcu_mld_attlm_cookie_take(mvif);
+		mvif->attlm_end_boottime = 0;
+		mvif->attlm_ttlm_resend = true;
+	}
+	spin_unlock_bh(&dev->mt76.lock);
+
+	if (event.cookie)
+		ieee80211_adv_ttlm_notify(vif, &event, GFP_KERNEL);
+}
+
+void mt7996_mcu_mld_attlm_work(struct work_struct *work)
 {
 	struct mt7996_dev *dev = container_of(work, struct mt7996_dev,
-					      attlm_end_work);
-	struct mt7996_mld_attlm_end_data data = {
+					      attlm_work);
+	struct mt7996_mld_attlm_eht_data data = {
 		.dev = dev,
 	};
 	struct ieee80211_hw *hw = mt76_hw(dev);
@@ -1564,27 +1790,65 @@ void mt7996_mcu_mld_attlm_end_work(struct work_struct *work)
 	wiphy_lock(hw->wiphy);
 	for_each_active_interface(vif, hw) {
 		struct mt7996_vif *mvif = (struct mt7996_vif *)vif->drv_priv;
-		bool resend;
+		u16 bcn_links, disc_links;
+		bool resend, eht_pause;
 
 		if (vif->type != NL80211_IFTYPE_AP || !ieee80211_vif_is_mld(vif))
 			continue;
 
+		mutex_lock(&dev->mt76.mutex);
+		mt7996_mcu_mld_attlm_end_check(dev, vif);
+
 		spin_lock_bh(&dev->mt76.lock);
 		resend = mvif->attlm_ttlm_resend;
 		mvif->attlm_ttlm_resend = false;
+		eht_pause = mvif->attlm_eht_pause;
+		mvif->attlm_eht_pause = false;
+		bcn_links = mvif->attlm_bcn_links & vif->valid_links;
+		mvif->attlm_bcn_links = 0;
+		disc_links = mvif->attlm_disc_sync & vif->valid_links;
+		mvif->attlm_disc_sync = 0;
 		spin_unlock_bh(&dev->mt76.lock);
 
-		if (!resend)
-			continue;
-
+		/* a STA_REC_EHT can take the state from before an event of
+		 * the firmware and reach the firmware after its pause change
+		 */
 		data.vif = vif;
-		mutex_lock(&dev->mt76.mutex);
-		ieee80211_iterate_stations_mtx(hw,
-					       mt7996_mcu_mld_attlm_end_sta_iter,
-					       &data);
+		data.ttlm = resend;
+		data.eht_links = 0;
+		if (resend)
+			data.eht_links = vif->valid_links;
+		else if (eht_pause)
+			data.eht_links = mt7996_mcu_mld_attlm_paused_links(dev,
+									   mvif);
+		if (data.ttlm || data.eht_links)
+			ieee80211_iterate_stations_mtx(hw,
+						       mt7996_mcu_mld_attlm_eht_sta_iter,
+						       &data);
+		mt7996_mcu_mld_attlm_beacons(dev, vif, bcn_links, disc_links);
 		mutex_unlock(&dev->mt76.mutex);
 	}
 	wiphy_unlock(hw->wiphy);
+}
+
+/* the TSF read takes mt76_dev.mutex, so the work judges the end */
+enum hrtimer_restart mt7996_mcu_mld_attlm_end(struct hrtimer *timer)
+{
+	struct mt7996_vif *mvif = container_of(timer, struct mt7996_vif,
+					       attlm_end_timer);
+	struct mt7996_dev *dev = mvif->reconf_dev;
+	bool check;
+
+	spin_lock(&dev->mt76.lock);
+	check = !!mvif->attlm_end_boottime;
+	if (check)
+		mvif->attlm_end_check = true;
+	spin_unlock(&dev->mt76.lock);
+
+	if (check)
+		queue_work(system_highpri_wq, &dev->attlm_work);
+
+	return HRTIMER_NORESTART;
 }
 
 struct mt7996_mld_reconf_data {
@@ -1733,8 +1997,8 @@ mt7996_mcu_mld_reconf_tx_stop(struct mt7996_dev *dev, struct ieee80211_vif *vif,
 		.links = links,
 	};
 	struct ieee80211_hw *hw = mt76_hw(dev);
+	u16 stopped, attlm_stopped;
 	unsigned int link_id;
-	u16 stopped;
 
 	mutex_lock(&dev->mt76.mutex);
 	/* a full reset drops the links until the restart adds them again */
@@ -1746,6 +2010,7 @@ mt7996_mcu_mld_reconf_tx_stop(struct mt7996_dev *dev, struct ieee80211_vif *vif,
 	spin_lock_bh(&dev->mt76.lock);
 	mvif->reconf_done_links |= links;
 	stopped = mt7996_mcu_beacon_reconf_stopped(dev, mvif);
+	attlm_stopped = mvif->attlm_stop_links;
 	spin_unlock_bh(&dev->mt76.lock);
 
 	ieee80211_iterate_stations_mtx(hw, mt7996_mcu_mld_reconf_sta_iter,
@@ -1762,7 +2027,7 @@ mt7996_mcu_mld_reconf_tx_stop(struct mt7996_dev *dev, struct ieee80211_vif *vif,
 		struct ieee80211_bss_conf *link_conf;
 		struct mt7996_vif_link *link;
 
-		if (stopped & BIT(link_id))
+		if ((stopped | attlm_stopped) & BIT(link_id))
 			continue;
 
 		link_conf = link_conf_dereference_protected(vif, link_id);
@@ -2683,8 +2948,24 @@ mt7996_mcu_sta_he_6g_tlv(struct sk_buff *skb,
 	he_6g->capa = link_sta->he_6ghz_capa.capa;
 }
 
+/* the firmware pauses the MLD pair on a link whose record maps no TID, and
+ * any other map ends pause reason 10 of the advertised mapping there
+ */
+static u8
+mt7996_mcu_sta_eht_tid_bitmap(struct mt7996_dev *dev,
+			      struct ieee80211_sta *sta, unsigned int link_id)
+{
+	struct mt7996_sta *msta = (struct mt7996_sta *)sta->drv_priv;
+
+	if (sta->mlo &&
+	    (mt7996_mcu_mld_attlm_paused_links(dev, msta->vif) & BIT(link_id)))
+		return 0;
+
+	return 0xff;
+}
+
 static void
-mt7996_mcu_sta_eht_tlv(struct sk_buff *skb,
+mt7996_mcu_sta_eht_tlv(struct mt7996_dev *dev, struct sk_buff *skb,
 		       struct ieee80211_link_sta *link_sta)
 {
 	struct mt7996_sta *msta = (struct mt7996_sta *)link_sta->sta->drv_priv;
@@ -2704,7 +2985,8 @@ mt7996_mcu_sta_eht_tlv(struct sk_buff *skb,
 	tlv = mt76_connac_mcu_add_tlv(skb, STA_REC_EHT, sizeof(*eht));
 
 	eht = (struct sta_rec_eht *)tlv;
-	eht->tid_bitmap = 0xff;
+	eht->tid_bitmap = mt7996_mcu_sta_eht_tid_bitmap(dev, link_sta->sta,
+							link_sta->link_id);
 	eht->mac_cap = cpu_to_le16(get_unaligned_le16(elem->mac_cap_info));
 	eht->phy_cap = cpu_to_le64(get_unaligned_le64(elem->phy_cap_info));
 	eht->phy_cap_ext = cpu_to_le64(elem->phy_cap_info[8]);
@@ -3983,18 +4265,19 @@ mt7996_mcu_mld_attlm_started(struct mt7996_dev *dev, struct ieee80211_vif *vif,
 			     struct sk_buff *skb,
 			     struct cfg80211_adv_ttlm_params *params,
 			     struct mt7996_vif_link *ref,
-			     struct ieee80211_bss_conf *ref_conf)
+			     struct ieee80211_bss_conf *ref_conf,
+			     u16 stop_links, u16 disc_links)
 {
 	struct mt7996_vif *mvif = (struct mt7996_vif *)vif->drv_priv;
 	unsigned int hdr_len = sizeof(struct mt7996_mcu_mld_event) -
 			       sizeof(struct mt7996_mcu_rxd);
+	u64 switch_boottime, end_boottime, end_bound, span_us;
 	u64 ref_bi = (u64)ref_conf->beacon_int * 1024, rem;
 	u64 switch_tsf, end_tsf, ref_tsf, ref_boottime;
 	struct mt7996_mcu_mld_attlm_resp_event *resp;
 	unsigned long valid_links = vif->valid_links;
 	struct ieee80211_hw *hw = mt76_hw(dev);
 	unsigned int link_id;
-	u64 switch_boottime;
 	bool generic;
 
 	/* where the firmware has no buffer for the response, the generic
@@ -4044,15 +4327,28 @@ mt7996_mcu_mld_attlm_started(struct mt7996_dev *dev, struct ieee80211_vif *vif,
 	}
 	switch_boottime = mt7996_tsf_to_boottime(switch_tsf, ref_tsf,
 						 ref_boottime);
+	end_boottime = mt7996_tsf_to_boottime(end_tsf, ref_tsf, ref_boottime);
+
+	/* the TSF and CLOCK_BOOTTIME drift apart from the TSF read above to
+	 * the end; 0.1 % of that span and a beacon interval exceed the
+	 * tolerance of both clocks
+	 */
+	span_us = end_tsf > ref_tsf ? end_tsf - ref_tsf : 0;
+	end_bound = end_boottime + div_u64(span_us * NSEC_PER_USEC, 1000) +
+		    ref_bi * NSEC_PER_USEC;
 
 	spin_lock_bh(&dev->mt76.lock);
 	mvif->attlm_cookie = params->cookie;
 	mvif->attlm_cancelled = false;
 	mvif->attlm_tbtt_boottime = switch_boottime;
-	mvif->attlm_end_boottime = mt7996_tsf_to_boottime(end_tsf, ref_tsf,
-							  ref_boottime);
+	mvif->attlm_end_boottime = end_boottime;
+	mvif->attlm_end_bound = end_bound;
 	mvif->attlm_end_tsf = end_tsf;
 	mvif->attlm_ref_link = ref_conf->link_id;
+	mvif->attlm_ref_band = ref->mt76.band_idx;
+	mvif->attlm_ref_omac = ref->mt76.omac_idx;
+	mvif->attlm_links = stop_links;
+	mvif->attlm_disc_links = disc_links;
 	spin_unlock_bh(&dev->mt76.lock);
 
 	/* the firmware reports the switch time in the TSF of one link, and
@@ -4092,11 +4388,12 @@ mt7996_mcu_mld_attlm_started(struct mt7996_dev *dev, struct ieee80211_vif *vif,
 	return 0;
 }
 
-static void
+static u64
 mt7996_mcu_mld_attlm_requested(struct mt7996_dev *dev, struct ieee80211_vif *vif)
 {
 	struct mt7996_vif *mvif = (struct mt7996_vif *)vif->drv_priv;
 	bool switched, ended;
+	u64 end;
 
 	spin_lock_bh(&dev->mt76.lock);
 	switched = mvif->attlm_early_switch;
@@ -4111,6 +4408,12 @@ mt7996_mcu_mld_attlm_requested(struct mt7996_dev *dev, struct ieee80211_vif *vif
 					  NL80211_CMD_ADV_TTLM_ESTABLISHED);
 	if (ended)
 		mt7996_mcu_mld_attlm_step(dev, vif, NL80211_CMD_ADV_TTLM_ENDED);
+
+	spin_lock_bh(&dev->mt76.lock);
+	end = mvif->attlm_end_boottime;
+	spin_unlock_bh(&dev->mt76.lock);
+
+	return end;
 }
 
 int mt7996_mcu_mld_adv_ttlm(struct mt7996_dev *dev, struct ieee80211_vif *vif,
@@ -4125,8 +4428,11 @@ int mt7996_mcu_mld_adv_ttlm(struct mt7996_dev *dev, struct ieee80211_vif *vif,
 	struct mt7996_vif_link *ref = NULL;
 	struct mld_attlm_req *req;
 	struct sk_buff *skb, *rskb;
+	u16 stop_links = 0, disc_links = 0, stopped;
 	unsigned int link_id;
 	struct tlv *tlv;
+	bool busy;
+	u64 end;
 	int ret;
 
 	if (!disabled)
@@ -4136,9 +4442,14 @@ int mt7996_mcu_mld_adv_ttlm(struct mt7996_dev *dev, struct ieee80211_vif *vif,
 		return -ERANGE;
 
 	/* the firmware has no command that stops a mapping, so a cancelled
-	 * one runs until its end
+	 * one runs until its end, which the end timer can still have to report
 	 */
-	if (mt7996_mcu_mld_attlm_end_rest(dev, vif) > 0)
+	spin_lock_bh(&dev->mt76.lock);
+	busy = mvif->attlm_end_check || hrtimer_active(&mvif->attlm_end_timer);
+	stopped = mvif->attlm_stop_links | mvif->attlm_hold_links |
+		  mvif->reconf_done_links | mvif->reconf_stop_links;
+	spin_unlock_bh(&dev->mt76.lock);
+	if (busy || mt7996_mcu_mld_attlm_end_rest(dev, vif) > 0)
 		return -EBUSY;
 
 	skb = mt76_mcu_msg_alloc(&dev->mt76, NULL, sizeof(hdr) + sizeof(*req));
@@ -4165,10 +4476,14 @@ int mt7996_mcu_mld_adv_ttlm(struct mt7996_dev *dev, struct ieee80211_vif *vif,
 			continue;
 
 		link_conf = link_conf_dereference_protected(vif, link_id);
-		if (!ref && link_conf && link_conf->enable_beacon) {
+		if (!ref && link_conf && link_conf->enable_beacon &&
+		    !(stopped & BIT(link_id))) {
 			ref = link;
 			ref_conf = link_conf;
 			req->bss_idx = link->mt76.idx;
+			disc_links = BIT(link_id);
+		} else {
+			stop_links |= BIT(link_id);
 		}
 		req->disabled_link_bitmap |= cpu_to_le16(BIT(link_id));
 		req->disabled_bss_idx[link_id] = link->mt76.idx;
@@ -4188,11 +4503,15 @@ int mt7996_mcu_mld_adv_ttlm(struct mt7996_dev *dev, struct ieee80211_vif *vif,
 					    MCU_WM_UNI_CMD(MLD), true, &rskb);
 	if (!ret) {
 		ret = mt7996_mcu_mld_attlm_started(dev, vif, rskb, params, ref,
-						   ref_conf);
+						   ref_conf, stop_links,
+						   disc_links);
 		dev_kfree_skb(rskb);
 	}
 
-	mt7996_mcu_mld_attlm_requested(dev, vif);
+	end = mt7996_mcu_mld_attlm_requested(dev, vif);
+	if (!ret && end)
+		hrtimer_start(&mvif->attlm_end_timer, ns_to_ktime(end),
+			      HRTIMER_MODE_ABS_SOFT);
 
 	return ret;
 }
@@ -4218,6 +4537,8 @@ void mt7996_mcu_mld_adv_ttlm_end(struct mt7996_dev *dev,
 
 	spin_lock_bh(&dev->mt76.lock);
 	event.cookie = mt7996_mcu_mld_attlm_cookie_take(mvif);
+	mvif->attlm_end_boottime = 0;
+	mvif->attlm_end_check = false;
 	spin_unlock_bh(&dev->mt76.lock);
 
 	if (event.cookie && vif->type == NL80211_IFTYPE_AP)
@@ -4229,10 +4550,17 @@ void mt7996_mcu_mld_adv_ttlm_reset(struct mt7996_dev *dev,
 {
 	struct mt7996_vif *mvif = (struct mt7996_vif *)vif->drv_priv;
 
+	hrtimer_cancel(&mvif->attlm_end_timer);
 	mt7996_mcu_mld_adv_ttlm_end(dev, vif, GFP_KERNEL);
 
 	spin_lock_bh(&dev->mt76.lock);
-	mvif->attlm_end_boottime = 0;
+	mvif->attlm_links = 0;
+	WRITE_ONCE(mvif->attlm_stop_links, 0);
+	mvif->attlm_hold_links = 0;
+	mvif->attlm_bcn_links = 0;
+	mvif->attlm_disc_links = 0;
+	mvif->attlm_disc_off = 0;
+	mvif->attlm_disc_sync = 0;
 	spin_unlock_bh(&dev->mt76.lock);
 }
 
@@ -4569,7 +4897,7 @@ int mt7996_mcu_add_sta(struct mt7996_dev *dev,
 		/* starec he 6g*/
 		mt7996_mcu_sta_he_6g_tlv(skb, link_sta);
 		/* starec eht */
-		mt7996_mcu_sta_eht_tlv(skb, link_sta);
+		mt7996_mcu_sta_eht_tlv(dev, skb, link_sta);
 		/* starec muru */
 		mt7996_mcu_sta_muru_tlv(dev, skb, link_conf, link_sta);
 
@@ -4589,6 +4917,39 @@ out:
 	mt7996_mcu_sta_init_vow(dev, &link->mt76, wcid, weight);
 
 	return 0;
+}
+
+void mt7996_mcu_sta_eht_update(struct mt7996_dev *dev,
+			       struct ieee80211_vif *vif,
+			       struct ieee80211_sta *sta, unsigned long links)
+{
+	struct mt7996_sta *msta = (struct mt7996_sta *)sta->drv_priv;
+	unsigned int link_id;
+
+	links &= sta->valid_links;
+	for_each_set_bit(link_id, &links, IEEE80211_MLD_MAX_NUM_LINKS) {
+		struct ieee80211_link_sta *link_sta;
+		struct mt7996_sta_link *msta_link;
+		struct mt7996_vif_link *link;
+		struct sk_buff *skb;
+
+		link_sta = link_sta_dereference_protected(sta, link_id);
+		msta_link = mt7996_sta_link_protected(dev, msta, link_id);
+		link = mt7996_vif_link(dev, vif, link_id);
+		if (!link_sta || !link_sta->eht_cap.has_eht || !msta_link ||
+		    !msta_link->connected || !link)
+			continue;
+
+		skb = __mt76_connac_mcu_alloc_sta_req(&dev->mt76, &link->mt76,
+						      &msta_link->wcid,
+						      MT7996_STA_UPDATE_MAX_SIZE);
+		if (IS_ERR(skb))
+			continue;
+
+		mt7996_mcu_sta_eht_tlv(dev, skb, link_sta);
+		mt76_mcu_skb_send_msg(&dev->mt76, skb,
+				      MCU_WMWA_UNI_CMD(STA_REC_UPDATE), true);
+	}
 }
 
 int mt7996_mcu_teardown_mld_sta(struct mt7996_dev *dev,
@@ -6401,14 +6762,68 @@ out:
 				       strip_links);
 }
 
+/* The template keeps the first count of a countdown, and the firmware
+ * counts from an upload, so the end is that many beacon intervals after
+ * the first upload. A link that an advertised TTLM stops later still
+ * needs the end of a countdown that began before the stop.
+ */
+static void
+mt7996_mcu_beacon_cntdwn_record(struct ieee80211_hw *hw,
+				struct ieee80211_vif *vif,
+				struct ieee80211_bss_conf *link_conf)
+{
+	struct mt7996_vif *mvif = (struct mt7996_vif *)vif->drv_priv;
+	struct mt7996_dev *dev = mt7996_hw_dev(hw);
+	unsigned int link_id = link_conf->link_id;
+	struct ieee80211_mutable_offsets offs;
+	struct sk_buff *skb;
+	bool running;
+	u64 end;
+	u8 cnt;
+
+	if (!ieee80211_vif_is_mld(vif))
+		return;
+
+	if (!link_conf->csa_active && !link_conf->color_change_active) {
+		mt7996_mcu_mld_attlm_cntdwn_reset(dev, mvif, BIT(link_id));
+		return;
+	}
+
+	spin_lock_bh(&dev->mt76.lock);
+	running = mvif->attlm_cntdwn_links & BIT(link_id);
+	spin_unlock_bh(&dev->mt76.lock);
+	if (running)
+		return;
+
+	skb = ieee80211_beacon_get_template(hw, vif, &offs, link_id);
+	if (!skb)
+		return;
+
+	if (!offs.cntdwn_counter_offs[0]) {
+		dev_kfree_skb(skb);
+		return;
+	}
+
+	cnt = skb->data[offs.cntdwn_counter_offs[0]];
+	dev_kfree_skb(skb);
+	end = ktime_get_boottime_ns() +
+	      (u64)cnt * link_conf->beacon_int * 1024 * NSEC_PER_USEC;
+
+	spin_lock_bh(&dev->mt76.lock);
+	mvif->attlm_cntdwn_links |= BIT(link_id);
+	mvif->attlm_cntdwn_end[link_id] = end;
+	mt7996_mcu_mld_attlm_cntdwn_arm(mvif);
+	spin_unlock_bh(&dev->mt76.lock);
+}
+
 int mt7996_mcu_add_beacon(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 			  struct ieee80211_bss_conf *link_conf, bool enabled)
 {
 	struct mt7996_vif *mvif = (struct mt7996_vif *)vif->drv_priv;
 	struct mt7996_dev *dev = mt7996_hw_dev(hw);
 	struct mt7996_vif_link *link = mt7996_vif_conf_link(dev, vif, link_conf);
+	u16 stopped, attlm_stopped;
 	struct mt76_phy *mphy;
-	u16 stopped;
 
 	if (link_conf->nontransmitted)
 		return 0;
@@ -6416,11 +6831,15 @@ int mt7996_mcu_add_beacon(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 	if (!link)
 		return -EINVAL;
 
+	if (enabled)
+		mt7996_mcu_beacon_cntdwn_record(hw, vif, link_conf);
+
 	spin_lock_bh(&dev->mt76.lock);
 	stopped = mt7996_mcu_beacon_reconf_stopped(dev, mvif);
+	attlm_stopped = mvif->attlm_stop_links;
 	spin_unlock_bh(&dev->mt76.lock);
 
-	if (!enabled || (stopped & BIT(link_conf->link_id)))
+	if (!enabled || ((stopped | attlm_stopped) & BIT(link_conf->link_id)))
 		return __mt7996_mcu_add_beacon(hw, vif, link_conf, link, false, 0);
 
 	/* a phy off channel stops its beacons, which drops their hold */
@@ -6440,12 +6859,28 @@ struct mt7996_inband_iter_data {
 };
 
 static bool
-mt7996_mcu_beacon_inband_on(struct ieee80211_bss_conf *link_conf,
+mt7996_mcu_beacon_inband_attlm_off(struct mt7996_dev *dev,
+				   struct ieee80211_bss_conf *link_conf)
+{
+	struct mt7996_vif *mvif = (struct mt7996_vif *)link_conf->vif->drv_priv;
+	bool off;
+
+	spin_lock_bh(&dev->mt76.lock);
+	off = mvif->attlm_disc_off & BIT(link_conf->link_id);
+	spin_unlock_bh(&dev->mt76.lock);
+
+	return off;
+}
+
+static bool
+mt7996_mcu_beacon_inband_on(struct mt7996_dev *dev,
+			    struct ieee80211_bss_conf *link_conf,
 			    struct mt7996_vif_link *link)
 {
 	return link->bcn_enabled &&
 	       (link_conf->fils_discovery.max_interval ||
-		link_conf->unsol_bcast_probe_resp_interval);
+		link_conf->unsol_bcast_probe_resp_interval) &&
+	       !mt7996_mcu_beacon_inband_attlm_off(dev, link_conf);
 }
 
 static void
@@ -6464,7 +6899,7 @@ mt7996_mcu_beacon_inband_iter(void *priv, u8 *mac, struct ieee80211_vif *vif)
 		link = mt7996_vif_link(data->dev, vif, link_id);
 		if (!link || link_conf->nontransmitted ||
 		    mt7996_vif_link_phy(link) != data->phy ||
-		    !mt7996_mcu_beacon_inband_on(link_conf, link))
+		    !mt7996_mcu_beacon_inband_on(data->dev, link_conf, link))
 			continue;
 
 		data->link_conf = link_conf;
@@ -6557,7 +6992,7 @@ int mt7996_mcu_beacon_inband_discov(struct mt7996_dev *dev,
 	if (link_conf->nontransmitted)
 		return 0;
 
-	if (!mt7996_mcu_beacon_inband_on(link_conf, link))
+	if (!mt7996_mcu_beacon_inband_on(dev, link_conf, link))
 		return mt7996_mcu_beacon_inband_stop(dev, link);
 
 	chandef = &mphy->chandef;
