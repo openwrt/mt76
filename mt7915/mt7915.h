@@ -154,7 +154,6 @@ struct mt7915_sta {
 
 	unsigned long changed;
 	unsigned long jiffies;
-	struct mt76_connac_sta_key_conf bip;
 	u8 conn_state;
 	u16 airtime_weight;
 
