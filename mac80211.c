@@ -1349,6 +1349,9 @@ void mt76_wcid_key_setup(struct mt76_dev *dev, struct mt76_wcid *wcid,
 	/* robust management frame */
 	mt76_key_rx_pn_get(key, -1, wcid->rx_key_pn[i]);
 
+	memset(&wcid->rx_mgmt_pn, 0, sizeof(wcid->rx_mgmt_pn));
+	wcid->rx_mgmt_pn.enabled = dev->drv->drv_flags & MT_DRV_RX_MGMT_PN_GAPS;
+
 	spin_unlock_bh(&dev->rx_lock);
 }
 EXPORT_SYMBOL(mt76_wcid_key_setup);
@@ -1450,9 +1453,111 @@ mt76_rx_group_pn(struct mt76_rx_status *status, int security_idx)
 	return group_pn->pn[status->key_id][security_idx];
 }
 
+static void
+mt76_rx_pn_gap_add(struct mt76_rx_pn_gap *gaps, int pos, u64 start, u64 end,
+		   u64 stamp)
+{
+	if (start >= end)
+		return;
+
+	memmove(&gaps[0], &gaps[1], pos * sizeof(*gaps));
+	gaps[pos].start = start;
+	gaps[pos].end = end;
+	gaps[pos].stamp = stamp;
+}
+
+static void
+mt76_rx_pn_gap_del(struct mt76_rx_pn_gap *gaps, int pos)
+{
+	memmove(&gaps[1], &gaps[0], pos * sizeof(*gaps));
+	memset(&gaps[0], 0, sizeof(*gaps));
+}
+
+/* The gaps are sorted by PN, with the empty ones first. An insert into a
+ * full list drops the lowest gap.
+ */
+static bool
+mt76_rx_pn_gap_take(struct mt76_rx_pn_gap *gaps, int n, u64 pn)
+{
+	unsigned long hold = msecs_to_jiffies(MT76_RX_MGMT_PN_HOLD_MS);
+	int i;
+
+	for (i = 0; i < n; i++) {
+		u64 start = gaps[i].start;
+
+		if (pn < start || pn >= gaps[i].end)
+			continue;
+
+		if (!time_before64(get_jiffies_64(), gaps[i].stamp + hold)) {
+			mt76_rx_pn_gap_del(gaps, i);
+			return false;
+		}
+
+		gaps[i].start = pn + 1;
+		if (gaps[i].start < gaps[i].end) {
+			if (i)
+				mt76_rx_pn_gap_add(gaps, i - 1, start, pn,
+						   gaps[i].stamp);
+		} else if (start < pn) {
+			gaps[i].start = start;
+			gaps[i].end = pn;
+		} else {
+			mt76_rx_pn_gap_del(gaps, i);
+		}
+
+		return true;
+	}
+
+	return false;
+}
+
+/* deviates from IEEE 802.11-2024, 12.5.2.4.4 f) */
+static bool
+mt76_rx_mgmt_pn_gap_take(struct mt76_rx_mgmt_pn *mgmt_pn,
+			 struct mt76_rx_status *status)
+{
+	struct mt76_rx_pn_gap *skipped = mgmt_pn->skipped;
+	int n = ARRAY_SIZE(mgmt_pn->skipped);
+	u64 pn = get_unaligned_be48(status->iv);
+
+	if (!(status->flag & RX_FLAG_IV_STRIPPED))
+		return false;
+
+	if (status->misrouted) {
+		if (!mt76_rx_pn_gap_take(skipped, n, pn))
+			return false;
+
+		mt76_rx_pn_gap_take(&mgmt_pn->overtaken, 1, pn);
+		return true;
+	}
+
+	if (!mt76_rx_pn_gap_take(&mgmt_pn->overtaken, 1, pn))
+		return false;
+
+	mt76_rx_pn_gap_take(skipped, n, pn);
+	return true;
+}
+
+static void
+mt76_rx_mgmt_pn_advance(struct mt76_rx_mgmt_pn *mgmt_pn,
+			struct mt76_rx_status *status, const u8 *rx_pn)
+{
+	u64 start = get_unaligned_be48(rx_pn) + 1;
+	u64 end = get_unaligned_be48(status->iv);
+	int n = ARRAY_SIZE(mgmt_pn->skipped);
+	u64 now = get_jiffies_64();
+
+	mt76_rx_pn_gap_add(mgmt_pn->skipped, n - 1, start, end, now);
+
+	memset(&mgmt_pn->overtaken, 0, sizeof(mgmt_pn->overtaken));
+	if (status->misrouted)
+		mt76_rx_pn_gap_add(&mgmt_pn->overtaken, 0, start, end, now);
+}
+
 void mt76_check_ccmp_pn(struct sk_buff *skb)
 {
 	struct mt76_rx_status *status = (struct mt76_rx_status *)skb->cb;
+	struct mt76_rx_mgmt_pn *mgmt_pn = NULL;
 	struct mt76_wcid *wcid = status->wcid;
 	struct ieee80211_hdr *hdr;
 	int security_idx;
@@ -1504,24 +1609,35 @@ void mt76_check_ccmp_pn(struct sk_buff *skb)
 
 skip_hdr_check:
 	/* the links of an MLD peer share one PN space per pairwise key */
-	if (group)
+	if (group) {
 		rx_pn = mt76_rx_group_pn(status, security_idx);
-	else if (wcid->rx_check_pn)
-		rx_pn = mt76_wcid_primary(wcid)->rx_key_pn[security_idx];
-	else
+	} else if (wcid->rx_check_pn) {
+		struct mt76_wcid *pn_wcid = mt76_wcid_primary(wcid);
+
+		rx_pn = pn_wcid->rx_key_pn[security_idx];
+		if (security_idx == IEEE80211_NUM_TIDS &&
+		    pn_wcid->rx_mgmt_pn.enabled)
+			mgmt_pn = &pn_wcid->rx_mgmt_pn;
+	} else {
 		return;
+	}
 	if (!rx_pn)
 		return;
 
 	BUILD_BUG_ON(sizeof(status->iv) != sizeof(wcid->rx_key_pn[0]));
 	BUILD_BUG_ON(sizeof(status->iv) != sizeof(wcid->rx_group_pn->pn[0][0]));
 	ret = memcmp(status->iv, rx_pn, sizeof(status->iv));
-	if (ret <= 0) {
+	if (ret <= 0 &&
+	    !(mgmt_pn && mt76_rx_mgmt_pn_gap_take(mgmt_pn, status))) {
 		status->flag |= RX_FLAG_ONLY_MONITOR;
 		return;
 	}
 
-	memcpy(rx_pn, status->iv, sizeof(status->iv));
+	if (ret > 0) {
+		if (mgmt_pn)
+			mt76_rx_mgmt_pn_advance(mgmt_pn, status, rx_pn);
+		memcpy(rx_pn, status->iv, sizeof(status->iv));
+	}
 
 	if (status->flag & RX_FLAG_IV_STRIPPED)
 		status->flag |= RX_FLAG_PN_VALIDATED;
