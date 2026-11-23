@@ -2647,6 +2647,7 @@ mt7996_mac_full_reset(struct mt7996_dev *dev)
 	mt76_abort_scan(&dev->mt76);
 
 	mutex_lock(&dev->mt76.mutex);
+	mt76_put_kept_links(&dev->mt76);
 	for (i = 0; i < 10; i++) {
 		if (!mt7996_mac_restart(dev))
 			break;
@@ -2873,6 +2874,8 @@ void mt7996_mac_reset_work(struct work_struct *work)
 	local_bh_disable();
 	napi_schedule(&dev->mt76.tx_napi);
 	local_bh_enable();
+
+	mt76_put_kept_links(&dev->mt76);
 
 	mt7996_for_each_phy(dev, phy)
 		if (mt7996_mac_reset_channel_restore(phy))
