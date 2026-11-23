@@ -513,7 +513,7 @@ int mt7996_mcu_set_qos_map(struct mt7996_dev *dev, struct mt76_vif_link *mlink)
 
 	if (mt7996_has_wa(dev))
 		return mt76_mcu_send_msg(&dev->mt76, MCU_WA_EXT_CMD(SET_QOS_MAP),
-					 &req.data, sizeof(req.data), false);
+					 &req.data, sizeof(req.data), true);
 
 	return mt76_mcu_send_msg(&dev->mt76, MCU_WA_UNI_CMD(SDO), &req,
 				 sizeof(req), false);
