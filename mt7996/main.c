@@ -194,6 +194,41 @@ mt7996_init_bitrate_mask(struct ieee80211_vif *vif, struct mt7996_vif_link *mlin
 	}
 }
 
+static bool
+mt7996_sta_pair_link(struct mt7996_sta *msta, unsigned int link_id)
+{
+	return msta->peer_mld_links &&
+	       (link_id == msta->fw_mld_link_id ||
+		link_id == msta->fw_sec_link_id);
+}
+
+/* the firmware writes the pairwise key of any link also to the primary
+ * and the secondary of the peer group
+ */
+static void
+mt7996_sta_pair_key_idx_set(struct mt7996_dev *dev, struct mt7996_sta *msta,
+			    enum set_key_cmd cmd, u8 idx)
+{
+	u8 pair[] = { msta->fw_mld_link_id, msta->fw_sec_link_id };
+	int i;
+
+	if (!msta->peer_mld_links)
+		return;
+
+	for (i = 0; i < ARRAY_SIZE(pair); i++) {
+		struct mt7996_sta_link *msta_link;
+
+		msta_link = mt7996_sta_link_protected(dev, msta, pair[i]);
+		if (!msta_link)
+			continue;
+
+		if (cmd == SET_KEY)
+			msta_link->wcid.hw_key_idx = idx;
+		else if (msta_link->wcid.hw_key_idx == idx)
+			msta_link->wcid.hw_key_idx = -1;
+	}
+}
+
 static int
 mt7996_set_hw_key(struct ieee80211_hw *hw, enum set_key_cmd cmd,
 		  struct ieee80211_vif *vif, struct ieee80211_sta *sta,
@@ -202,10 +237,11 @@ mt7996_set_hw_key(struct ieee80211_hw *hw, enum set_key_cmd cmd,
 	struct mt7996_dev *dev = mt7996_hw_dev(hw);
 	struct ieee80211_bss_conf *link_conf;
 	struct mt7996_sta_link *msta_link;
+	struct mt7996_sta *msta = NULL;
 	struct mt7996_vif_link *link;
 	int idx = key->keyidx;
 	u8 *wcid_keyidx;
-	bool is_bigtk;
+	bool is_bigtk, pairwise;
 	int err;
 
 	link = mt7996_vif_link(dev, vif, link_id);
@@ -213,8 +249,6 @@ mt7996_set_hw_key(struct ieee80211_hw *hw, enum set_key_cmd cmd,
 		return 0;
 
 	if (sta) {
-		struct mt7996_sta *msta;
-
 		msta = (struct mt7996_sta *)sta->drv_priv;
 		msta_link = mt7996_sta_link_protected(dev, msta, link_id);
 		if (!msta_link)
@@ -259,8 +293,11 @@ mt7996_set_hw_key(struct ieee80211_hw *hw, enum set_key_cmd cmd,
 						&link->mt76, msta_link, true);
 	}
 
+	pairwise = msta && (key->flags & IEEE80211_KEY_FLAG_PAIRWISE);
 	if (cmd != SET_KEY && idx == *wcid_keyidx)
 		*wcid_keyidx = -1;
+	if (cmd != SET_KEY && pairwise)
+		mt7996_sta_pair_key_idx_set(dev, msta, cmd, idx);
 
 	/* only do remove key for BIGTK */
 	if (cmd != SET_KEY && !is_bigtk)
@@ -271,8 +308,11 @@ mt7996_set_hw_key(struct ieee80211_hw *hw, enum set_key_cmd cmd,
 	err = mt7996_mcu_add_key(&dev->mt76, link, key,
 				 MCU_WMWA_UNI_CMD(STA_REC_UPDATE),
 				 &msta_link->wcid, cmd);
-	if (!err && cmd == SET_KEY)
+	if (!err && cmd == SET_KEY) {
 		*wcid_keyidx = idx;
+		if (pairwise)
+			mt7996_sta_pair_key_idx_set(dev, msta, cmd, idx);
+	}
 
 	/* remove and add beacon in order to enable beacon protection */
 	if (cmd == SET_KEY && is_bigtk && link_conf->enable_beacon) {
@@ -2363,7 +2403,9 @@ mt7996_mac_sta_links_reset(struct mt7996_dev *dev, struct ieee80211_vif *vif,
 		}
 
 		msta_link->wcid.tx_info &= ~MT_WCID_TX_INFO_SET;
-		msta_link->wcid.hw_key_idx = -1;
+		/* the firmware entry of a pair member keeps its key */
+		if (!mt7996_sta_pair_link(msta, link_id))
+			msta_link->wcid.hw_key_idx = -1;
 	}
 }
 
