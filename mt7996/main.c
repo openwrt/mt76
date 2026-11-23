@@ -932,6 +932,8 @@ int mt7996_set_channel(struct mt76_phy *mphy)
 	if (ret)
 		goto out;
 
+	mt7996_dfs_set_radar_required(phy);
+
 	if (!mphy->offchannel && mphy->chanctx &&
 	    !mt7996_chandef_unavailable(mphy->hw->wiphy, &mphy->chandef)) {
 		ret = mt7996_mcu_rdd_resume_tx(phy);
@@ -3658,6 +3660,9 @@ update_phy:
 	dev->rdd2_phy = chandef ? phy : NULL;
 	if (chandef)
 		dev->rdd2_chandef = *chandef;
+	WRITE_ONCE(dev->rdd2_radar_required,
+		   chandef && cfg80211_chandef_dfs_required(hw->wiphy, chandef,
+							    NL80211_IFTYPE_AP) > 0);
 out:
 	mutex_unlock(&dev->mt76.mutex);
 
