@@ -629,20 +629,6 @@ static inline void mt792x_reset_vif_work_cancel(struct mt792x_dev *dev)
 	wiphy_unlock(wiphy);
 }
 
-static inline void
-mt792x_get_status_freq_info(struct mt76_rx_status *status, u8 chfreq)
-{
-	if (chfreq > 180) {
-		status->band = NL80211_BAND_6GHZ;
-		chfreq = (chfreq - 181) * 4 + 1;
-	} else if (chfreq > 14) {
-		status->band = NL80211_BAND_5GHZ;
-	} else {
-		status->band = NL80211_BAND_2GHZ;
-	}
-	status->freq = ieee80211_channel_to_frequency(chfreq, status->band);
-}
-
 static inline bool mt792x_monitor_active(struct mt792x_dev *dev)
 {
 	return dev->monitor_vifs;
