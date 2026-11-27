@@ -324,8 +324,8 @@ mt7915_mac_fill_rx(struct mt7915_dev *dev, struct sk_buff *skb,
 		mt76_wcid_add_poll(&dev->mt76, &msta->wcid);
 	}
 
-	status->freq = mphy->chandef.chan->center_freq;
-	status->band = mphy->chandef.chan->band;
+	mt76_connac_get_rx_freq_info(mphy, status,
+				     FIELD_GET(MT_RXD3_NORMAL_CH_FREQ, rxd3));
 	if (status->band == NL80211_BAND_5GHZ)
 		sband = &mphy->sband_5g.sband;
 	else if (status->band == NL80211_BAND_6GHZ)
