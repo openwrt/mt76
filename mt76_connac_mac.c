@@ -1045,6 +1045,59 @@ int mt76_connac2_reverse_frag0_hdr_trans(struct ieee80211_vif *vif,
 }
 EXPORT_SYMBOL_GPL(mt76_connac2_reverse_frag0_hdr_trans);
 
+static u8 mt76_connac_chan_to_chfreq(struct ieee80211_channel *chan)
+{
+	int ch = ieee80211_frequency_to_channel(chan->center_freq);
+
+	if (chan->band == NL80211_BAND_6GHZ)
+		return ((ch - 1) >> 2) + 181;
+
+	return ch;
+}
+
+static bool
+mt76_connac_phy_has_freq(struct mt76_phy *mphy, u8 band, u16 freq)
+{
+	struct ieee80211_supported_band *sband;
+	int i;
+
+	switch (band) {
+	case NL80211_BAND_2GHZ:
+		sband = &mphy->sband_2g.sband;
+		break;
+	case NL80211_BAND_5GHZ:
+		sband = &mphy->sband_5g.sband;
+		break;
+	case NL80211_BAND_6GHZ:
+		sband = &mphy->sband_6g.sband;
+		break;
+	default:
+		return false;
+	}
+
+	for (i = 0; i < sband->n_channels; i++)
+		if (sband->channels[i].center_freq == freq)
+			return true;
+
+	return false;
+}
+
+void mt76_connac_get_rx_freq_info(struct mt76_phy *mphy,
+				  struct mt76_rx_status *status, u8 chfreq)
+{
+	struct ieee80211_channel *chan = mphy->chandef.chan;
+
+	if (chfreq && chfreq != mt76_connac_chan_to_chfreq(chan)) {
+		mt76_connac_get_status_freq_info(status, chfreq);
+		if (mt76_connac_phy_has_freq(mphy, status->band, status->freq))
+			return;
+	}
+
+	status->freq = chan->center_freq;
+	status->band = chan->band;
+}
+EXPORT_SYMBOL_GPL(mt76_connac_get_rx_freq_info);
+
 int mt76_connac2_mac_fill_rx_rate(struct mt76_dev *dev,
 				  struct mt76_rx_status *status,
 				  struct ieee80211_supported_band *sband,
