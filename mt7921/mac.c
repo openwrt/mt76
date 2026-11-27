@@ -223,7 +223,7 @@ mt7921_mac_fill_rx(struct mt792x_dev *dev, struct sk_buff *skb)
 		mt76_wcid_add_poll(&dev->mt76, &mlink->wcid);
 	}
 
-	mt792x_get_status_freq_info(status, chfreq);
+	mt76_connac_get_status_freq_info(status, chfreq);
 
 	switch (status->band) {
 	case NL80211_BAND_5GHZ:
