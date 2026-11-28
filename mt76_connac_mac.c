@@ -636,6 +636,26 @@ void mt76_connac2_mac_write_txwi(struct mt76_dev *dev, __le32 *txwi,
 			       FIELD_PREP(MT_TX_RATE_IDX, mcs) |
 			       FIELD_PREP(MT_TX_RATE_NSS, nss);
 			val = MT_TXD6_FIXED_BW | FIELD_PREP(MT_TXD6_BW, bw);
+		} else if ((info->flags & IEEE80211_TX_CTL_INJECTED) &&
+			   info->control.rates[0].idx >= 0 &&
+			   info->control.rates[0].count) {
+			/* An injected legacy rate indexes the bitrate table
+			 * of the band the frame goes out on; without one,
+			 * mac80211 has put its lowest rate here. The injected
+			 * rate flag cannot be used: it shares space with the
+			 * tx status area, which is cleared before this point.
+			 */
+			struct ieee80211_supported_band *sband;
+			int idx = info->control.rates[0].idx;
+
+			sband = mphy->hw->wiphy->bands[info->band];
+			if (sband && idx < sband->n_bitrates) {
+				u16 hw_value = sband->bitrates[idx].hw_value;
+
+				rate = FIELD_PREP(MT_TX_RATE_MODE, hw_value >> 8) |
+				       FIELD_PREP(MT_TX_RATE_IDX,
+						  hw_value & GENMASK(7, 0));
+			}
 		}
 
 		/* hardware won't add HTC for mgmt/ctrl frame */
