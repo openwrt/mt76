@@ -456,7 +456,10 @@ mt76_connac2_mac_write_txwi_80211(struct mt76_dev *dev, __le32 *txwi,
 	}
 
 	if (!ieee80211_is_data(fc) || multicast ||
-	    info->flags & IEEE80211_TX_CTL_USE_MINRATE)
+	    info->flags & IEEE80211_TX_CTL_USE_MINRATE ||
+	    (info->flags & IEEE80211_TX_CTL_INJECTED &&
+	     info->control.rates[0].idx >= 0 &&
+	     info->control.rates[0].count))
 		val |= MT_TXD2_FIX_RATE;
 
 	if (ieee80211_has_morefrags(fc) && ieee80211_is_first_frag(sc))
