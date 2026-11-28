@@ -462,6 +462,15 @@ mt76_connac2_mac_write_txwi_80211(struct mt76_dev *dev, __le32 *txwi,
 	     info->control.rates[0].count))
 		val |= MT_TXD2_FIX_RATE;
 
+	/* An injected frame that asks for no ack is sent the way group
+	 * addressed frames are: once, without RTS protection. A unicast
+	 * one is otherwise protected with RTS to the empty peer address of
+	 * the interface's station entry, which nobody answers.
+	 */
+	if ((info->flags & IEEE80211_TX_CTL_INJECTED) &&
+	    (info->flags & IEEE80211_TX_CTL_NO_ACK))
+		val |= MT_TXD2_MULTICAST;
+
 	if (ieee80211_has_morefrags(fc) && ieee80211_is_first_frag(sc))
 		val |= FIELD_PREP(MT_TXD2_FRAG, MT_TX_FRAG_FIRST);
 	else if (ieee80211_has_morefrags(fc) && !ieee80211_is_first_frag(sc))
