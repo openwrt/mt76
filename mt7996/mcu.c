@@ -5828,6 +5828,93 @@ mt7996_mcu_beacon_attlm(struct sk_buff *rskb, struct sk_buff *skb,
 	}
 }
 
+/* a nontransmitted BSS has no countdown of its own in the firmware */
+static struct mt7996_vif_link *
+mt7996_mcu_beacon_cntdwn_link(struct mt7996_dev *dev,
+			      struct ieee80211_bss_conf *conf,
+			      struct ieee80211_bss_conf **cntdwn_conf)
+{
+	struct ieee80211_bss_conf *tx_conf;
+	struct mt76_vif_link *mlink;
+
+	*cntdwn_conf = conf;
+	if (!conf->nontransmitted)
+		return mt7996_vif_conf_link(dev, conf->vif, conf);
+
+	tx_conf = wiphy_dereference(mt76_hw(dev)->wiphy, conf->tx_bss_conf);
+	mlink = mt7996_mbssid_tx_mlink(dev, conf, tx_conf, NULL);
+	*cntdwn_conf = tx_conf;
+
+	return (struct mt7996_vif_link *)mlink;
+}
+
+/* mac80211 does not see the passes of a countdown that the firmware runs */
+static void
+mt7996_mcu_beacon_partner_csa_count(struct ieee80211_bss_conf *conf, u8 *frame,
+				    const u16 *offs, u64 now)
+{
+	struct mt76_cntdwn *cd = mt7996_mcu_cntdwn_get(conf->vif, conf);
+	u8 count;
+	int i;
+
+	if (cd->type != MT76_CNTDWN_CSA)
+		return;
+
+	count = max(mt76_cntdwn_left(cd, now), 0);
+	for (i = 0; i < IEEE80211_MAX_CNTDWN_COUNTERS_NUM; i++)
+		if (offs[i])
+			frame[offs[i]] = count;
+}
+
+static void
+mt7996_mcu_beacon_partner_csa(struct mt7996_dev *dev, struct sk_buff *rskb,
+			      struct sk_buff *skb, u8 *frame,
+			      struct ieee80211_vif *vif,
+			      struct mt7996_vif_link *link,
+			      struct ieee80211_mutable_offsets *offs, u64 now)
+{
+	struct bss_bcn_partner_csa_tlv *partner;
+	struct ieee80211_bss_conf *conf;
+	unsigned int link_id;
+	struct tlv *tlv;
+
+	if (!ieee80211_vif_is_mld(vif) ||
+	    !wiphy_ext_feature_isset(mt76_hw(dev)->wiphy,
+				     NL80211_EXT_FEATURE_STA_PROF_CNTDWN))
+		return;
+
+	tlv = mt7996_mcu_add_uni_tlv(rskb, UNI_BSS_INFO_BCN_PARTNER_CSA,
+				     sizeof(*partner));
+	partner = (struct bss_bcn_partner_csa_tlv *)tlv;
+
+	for_each_vif_active_link(vif, conf, link_id) {
+		const u16 *cs_offs = offs->sta_prof_cntdwn_offs[link_id];
+		struct ieee80211_bss_conf *cs_conf;
+		struct mt7996_vif_link *cs_link;
+		u16 pos = cs_offs[0];
+		u8 band;
+
+		if (!pos)
+			continue;
+
+		cs_link = mt7996_mcu_beacon_cntdwn_link(dev, conf, &cs_conf);
+		if (!cs_link)
+			continue;
+
+		mt7996_mcu_beacon_partner_csa_count(cs_conf, frame, cs_offs, now);
+
+		if (pos < 4 || skb->data[pos - 4] != WLAN_EID_CHANNEL_SWITCH)
+			continue;
+
+		band = cs_link->mt76.band_idx;
+		if (band >= __MT_MAX_BAND || band == link->mt76.band_idx)
+			continue;
+
+		partner->csa_ie_pos[band] = cpu_to_le16(pos - 4);
+		partner->bss_idx[band] = cs_link->mt76.idx;
+	}
+}
+
 struct mt7996_mcu_ml_reconf {
 	u16 links;
 	u16 off_air;
@@ -6797,7 +6884,7 @@ mt7996_mcu_beacon_cut(struct sk_buff *skb,
 		      u16 len)
 {
 	u16 pos = start - skb->data;
-	int i;
+	int i, j;
 
 	memmove(start, start + len, skb->len - pos - len);
 	skb_trim(skb, skb->len - len);
@@ -6805,6 +6892,10 @@ mt7996_mcu_beacon_cut(struct sk_buff *skb,
 	for (i = 0; i < ARRAY_SIZE(offs->cntdwn_counter_offs); i++)
 		if (offs->cntdwn_counter_offs[i] > pos)
 			offs->cntdwn_counter_offs[i] -= len;
+	for (i = 0; i < ARRAY_SIZE(offs->sta_prof_cntdwn_offs); i++)
+		for (j = 0; j < ARRAY_SIZE(offs->sta_prof_cntdwn_offs[i]); j++)
+			if (offs->sta_prof_cntdwn_offs[i][j] > pos)
+				offs->sta_prof_cntdwn_offs[i][j] -= len;
 	if (offs->mbssid_off > pos)
 		offs->mbssid_off -= len;
 }
@@ -7072,6 +7163,9 @@ __mt7996_mcu_add_beacon(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 	mt7996_mcu_beacon_cntdwn(rskb, skb, &offs, link_conf->csa_active, cnt);
 	cntdwn = !!offs.cntdwn_counter_offs[0];
 	crit_update = mt7996_mcu_beacon_crit_update(skb, vif);
+	mt7996_mcu_beacon_partner_csa(dev, rskb, skb,
+				      (u8 *)bcn + sizeof(*bcn) + MT_TXD_SIZE,
+				      vif, link, &offs, now);
 	mt7996_mcu_beacon_attlm(rskb, skb, vif, &offs);
 	mt7996_mcu_beacon_ml_reconf(dev, vif, link_conf, link, skb, &offs,
 				    &reconf);
