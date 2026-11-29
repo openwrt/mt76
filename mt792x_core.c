@@ -612,6 +612,27 @@ void mt792x_roc_timer(struct timer_list *timer)
 }
 EXPORT_SYMBOL_GPL(mt792x_roc_timer);
 
+u8 mt792x_chandef_to_cw(const struct cfg80211_chan_def *chandef)
+{
+	static const u8 width_to_cw[] = {
+		[NL80211_CHAN_WIDTH_20_NOHT] = MT792x_CW_20_40MHZ,
+		[NL80211_CHAN_WIDTH_20] = MT792x_CW_20_40MHZ,
+		[NL80211_CHAN_WIDTH_40] = MT792x_CW_20_40MHZ,
+		[NL80211_CHAN_WIDTH_80] = MT792x_CW_80MHZ,
+		[NL80211_CHAN_WIDTH_160] = MT792x_CW_160MHZ,
+		[NL80211_CHAN_WIDTH_80P80] = MT792x_CW_80P80MHZ,
+		[NL80211_CHAN_WIDTH_5] = MT792x_CW_5MHZ,
+		[NL80211_CHAN_WIDTH_10] = MT792x_CW_10MHZ,
+		[NL80211_CHAN_WIDTH_320] = MT792x_CW_320MHZ,
+	};
+
+	if (chandef->width >= ARRAY_SIZE(width_to_cw))
+		return 0;
+
+	return width_to_cw[chandef->width];
+}
+EXPORT_SYMBOL_GPL(mt792x_chandef_to_cw);
+
 void mt792x_csa_timer(struct timer_list *timer)
 {
 	struct mt792x_vif *mvif = timer_container_of(mvif, timer, csa_timer);
