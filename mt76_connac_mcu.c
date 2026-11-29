@@ -1891,7 +1891,10 @@ int mt76_connac_mcu_hw_scan(struct mt76_phy *phy, struct ieee80211_vif *vif,
 	/* increase channel time for passive scan */
 	if (!sreq->n_ssids)
 		duration *= 2;
-	req->timeout_value = cpu_to_le16(sreq->n_channels * duration);
+	if (sreq->duration && !is_connac2(phy->dev))
+		duration = mt76_connac_mcu_scan_dwell(sreq);
+	req->timeout_value = cpu_to_le16(min_t(u32, sreq->n_channels * duration,
+					       U16_MAX));
 	req->channel_min_dwell_time = cpu_to_le16(duration);
 	req->channel_dwell_time = cpu_to_le16(duration);
 
