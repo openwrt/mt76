@@ -330,6 +330,7 @@ struct mt792x_phy {
 	u8 roc_token_id;
 	bool roc_grant;
 	bool roc_notify; /* mac80211 expects the expiry of this ROC */
+	int roc_expiry_token; /* mac80211 ROC token still owed its expiry, or -1 */
 	u8 roc_bss_idx;
 };
 

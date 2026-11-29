@@ -429,6 +429,9 @@ static void mt7925_mcu_roc_handle_grant(struct mt792x_dev *dev,
 	/* timer_pending() signals the grant to the TX path */
 	mod_timer(&dev->phy.roc_timer,
 		  jiffies + msecs_to_jiffies(duration));
+	if (!dev->phy.roc_grant)
+		dev->phy.roc_expiry_token = dev->phy.roc_notify ?
+					    grant->tokenid : -1;
 
 	if (grant->reqtype == MT7925_ROC_REQ_ROC)
 		ieee80211_ready_on_channel(hw);

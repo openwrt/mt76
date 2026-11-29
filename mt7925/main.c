@@ -582,6 +582,7 @@ static bool mt7925_roc_clear(struct mt792x_phy *phy)
 
 	spin_lock_bh(&phy->roc_lock);
 	active = test_and_clear_bit(MT76_STATE_ROC, &phy->mt76->state);
+	phy->roc_expiry_token = -1;
 	spin_unlock_bh(&phy->roc_lock);
 
 	return active;
@@ -613,32 +614,6 @@ void mt7925_roc_abort_sync(struct mt792x_dev *dev)
 }
 EXPORT_SYMBOL_GPL(mt7925_roc_abort_sync);
 
-void mt7925_roc_work(struct work_struct *work)
-{
-	struct mt792x_phy *phy;
-	u8 token, bss_idx;
-	bool active;
-
-	phy = (struct mt792x_phy *)container_of(work, struct mt792x_phy,
-						roc_work);
-
-	spin_lock_bh(&phy->roc_lock);
-	token = phy->roc_token_id;
-	bss_idx = phy->roc_bss_idx;
-	active = test_and_clear_bit(MT76_STATE_ROC, &phy->mt76->state);
-	spin_unlock_bh(&phy->roc_lock);
-
-	if (!active)
-		return;
-
-	/* Before the abort round trip, so that no mgmt_tx joins the dead ROC */
-	ieee80211_remain_on_channel_expired(phy->mt76->hw);
-
-	mt792x_mutex_acquire(phy->dev);
-	mt7925_roc_abort_all(phy, token, bss_idx);
-	mt792x_mutex_release(phy->dev);
-}
-
 static int mt7925_abort_roc(struct mt792x_phy *phy,
 			    struct mt792x_bss_conf *mconf)
 {
@@ -659,22 +634,71 @@ static int mt7925_abort_roc(struct mt792x_phy *phy,
 /* Callers hold the mutex that mt7925_roc_work() takes, so no cancel_work_sync() */
 static void mt7925_roc_stale_reclaim(struct mt792x_phy *phy)
 {
-	u8 token = phy->roc_token_id;
+	bool expired, notify = false;
+	u8 token, bss_idx;
 
-	if (!test_bit(MT76_STATE_ROC, &phy->mt76->state) ||
-	    timer_pending(&phy->roc_timer))
+	spin_lock_bh(&phy->roc_lock);
+	token = phy->roc_token_id;
+	bss_idx = phy->roc_bss_idx;
+	expired = test_bit(MT76_STATE_ROC, &phy->mt76->state) &&
+		  !timer_pending(&phy->roc_timer);
+	if (expired) {
+		clear_bit(MT76_STATE_ROC, &phy->mt76->state);
+		notify = phy->roc_expiry_token == token;
+		phy->roc_expiry_token = -1;
+	}
+	spin_unlock_bh(&phy->roc_lock);
+
+	if (!expired)
 		return;
 
 	timer_delete_sync(&phy->roc_timer);
 	cancel_work(&phy->roc_work);
 
-	if (!mt7925_roc_clear(phy))
-		return;
+	mt7925_roc_abort_all(phy, token, bss_idx);
 
-	mt7925_roc_abort_all(phy, token, phy->roc_bss_idx);
-
-	if (phy->roc_notify)
+	if (notify)
 		ieee80211_remain_on_channel_expired(phy->mt76->hw);
+}
+
+void mt7925_roc_work(struct work_struct *work)
+{
+	struct mt792x_phy *phy;
+	bool abort = false;
+	u8 bss_idx = 0;
+	int token;
+
+	phy = (struct mt792x_phy *)container_of(work, struct mt792x_phy,
+						roc_work);
+
+	spin_lock_bh(&phy->roc_lock);
+	token = phy->roc_expiry_token;
+	if (token == phy->roc_token_id &&
+	    test_bit(MT76_STATE_ROC, &phy->mt76->state) &&
+	    !timer_pending(&phy->roc_timer))
+		phy->roc_expiry_token = -1;
+	else
+		token = -1;
+	spin_unlock_bh(&phy->roc_lock);
+
+	/* Before the abort round trip, so that no mgmt_tx joins the dead ROC */
+	if (token >= 0)
+		ieee80211_remain_on_channel_expired(phy->mt76->hw);
+
+	mt792x_mutex_acquire(phy->dev);
+	spin_lock_bh(&phy->roc_lock);
+	if (token == phy->roc_token_id &&
+	    test_and_clear_bit(MT76_STATE_ROC, &phy->mt76->state)) {
+		bss_idx = phy->roc_bss_idx;
+		abort = true;
+	}
+	spin_unlock_bh(&phy->roc_lock);
+
+	if (abort)
+		mt7925_roc_abort_all(phy, token, bss_idx);
+	else
+		mt7925_roc_stale_reclaim(phy);
+	mt792x_mutex_release(phy->dev);
 }
 
 static int mt7925_set_roc(struct mt792x_phy *phy,
@@ -697,6 +721,7 @@ static int mt7925_set_roc(struct mt792x_phy *phy,
 	token = ++phy->roc_token_id;
 	phy->roc_bss_idx = mconf->mt76.idx;
 	phy->roc_grant = false;
+	phy->roc_expiry_token = -1;
 	phy->roc_notify = type == MT7925_ROC_REQ_ROC;
 	spin_unlock_bh(&phy->roc_lock);
 
@@ -725,6 +750,8 @@ static int mt7925_set_mlo_roc(struct mt792x_phy *phy,
 	int err;
 	u8 token;
 
+	mt7925_roc_stale_reclaim(phy);
+
 	spin_lock_bh(&phy->roc_lock);
 	if (WARN_ON_ONCE(test_and_set_bit(MT76_STATE_ROC, &phy->mt76->state))) {
 		spin_unlock_bh(&phy->roc_lock);
@@ -734,6 +761,7 @@ static int mt7925_set_mlo_roc(struct mt792x_phy *phy,
 	token = ++phy->roc_token_id;
 	phy->roc_bss_idx = mconf->mt76.idx;
 	phy->roc_grant = false;
+	phy->roc_expiry_token = -1;
 	phy->roc_notify = false;
 	spin_unlock_bh(&phy->roc_lock);
 
