@@ -2096,6 +2096,14 @@ mt76_connac_mcu_he_ldpc(struct ieee80211_bss_conf *link_conf)
 	return link_conf->vif->type != NL80211_IFTYPE_AP || link_conf->he_ldpc;
 }
 
+static inline u16
+mt76_connac_mcu_scan_dwell(struct cfg80211_scan_request *sreq)
+{
+	return min_t(unsigned long,
+		     ieee80211_tu_to_usec(sreq->duration) / USEC_PER_MSEC,
+		     U16_MAX);
+}
+
 int mt76_connac_mcu_set_channel_domain(struct mt76_phy *phy);
 int mt76_connac_mcu_set_vif_ps(struct mt76_dev *dev, struct ieee80211_vif *vif);
 void mt76_connac_mcu_sta_basic_tlv(struct mt76_dev *dev, struct sk_buff *skb,
