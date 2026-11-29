@@ -638,6 +638,14 @@ struct bss_bcn_ml_reconf_tlv {
 	struct bss_bcn_ml_reconf_offset offset[];
 } __packed;
 
+struct bss_bcn_partner_csa_tlv {
+	__le16 tag;
+	__le16 len;
+	__le16 csa_ie_pos[__MT_MAX_BAND];
+	u8 bss_idx[__MT_MAX_BAND];
+	u8 rsv[3];
+} __packed;
+
 #define MAX_ATTLM_NUM	1
 
 struct bss_bcn_attlm_offset_tlv {
@@ -1204,6 +1212,7 @@ enum {
 					 sizeof(struct bss_bcn_cntdwn_tlv) * 2 +	\
 					 sizeof(struct bss_bcn_mbss_tlv) +	\
 					 sizeof(struct bss_bcn_crit_update_tlv) + \
+					 sizeof(struct bss_bcn_partner_csa_tlv) + \
 					 sizeof(struct bss_bcn_ml_reconf_tlv) +	\
 					 sizeof(struct bss_bcn_ml_reconf_offset) * \
 					 __MT_MAX_BAND +			\
