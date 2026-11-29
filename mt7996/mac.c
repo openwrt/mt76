@@ -2335,14 +2335,18 @@ mt7996_wait_reset_state(struct mt7996_dev *dev, u32 state)
 	return ret && !dev->recovery.restart;
 }
 
+struct mt7996_beacon_update_data {
+	struct mt7996_phy *phy;
+	bool upload;
+};
+
 static void
 mt7996_update_vif_beacon(void *priv, u8 *mac, struct ieee80211_vif *vif)
 {
+	struct mt7996_beacon_update_data *data = priv;
 	struct ieee80211_bss_conf *link_conf;
-	struct mt7996_phy *phy = priv;
-	struct mt7996_dev *dev = phy->dev;
+	struct mt7996_dev *dev = data->phy->dev;
 	unsigned int link_id;
-
 
 	switch (vif->type) {
 	case NL80211_IFTYPE_MESH_POINT:
@@ -2362,26 +2366,30 @@ mt7996_update_vif_beacon(void *priv, u8 *mac, struct ieee80211_vif *vif)
 			continue;
 
 		link_phy = mt7996_vif_link_phy(link);
-		if (link_phy != phy)
+		if (link_phy != data->phy)
 			continue;
 
-		/* a reset or a stop of the beacon can drop the critical update of
-		 * the firmware
-		 */
-		spin_lock_bh(&dev->mt76.lock);
-		link->crit_update_active = false;
-		spin_unlock_bh(&dev->mt76.lock);
-
-		mt7996_mcu_add_beacon(dev->mt76.hw, vif, link_conf,
-				      link_conf->enable_beacon);
+		if (data->upload)
+			mt7996_mcu_add_beacon(dev->mt76.hw, vif, link_conf,
+					      link_conf->enable_beacon);
+		else
+			mt7996_mcu_crit_update_clear(dev, link);
 	}
 }
 
 void mt7996_mac_update_beacons(struct mt7996_phy *phy)
 {
+	struct mt7996_beacon_update_data data = {
+		.phy = phy,
+	};
+
 	ieee80211_iterate_active_interfaces(phy->mt76->hw,
 					    IEEE80211_IFACE_ITER_RESUME_ALL,
-					    mt7996_update_vif_beacon, phy);
+					    mt7996_update_vif_beacon, &data);
+	data.upload = true;
+	ieee80211_iterate_active_interfaces(phy->mt76->hw,
+					    IEEE80211_IFACE_ITER_RESUME_ALL,
+					    mt7996_update_vif_beacon, &data);
 	phy->offchan_bcn_stopped = phy->mt76->offchannel;
 }
 
