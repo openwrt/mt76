@@ -95,6 +95,8 @@ static const struct wiphy_iftype_ext_capab iftypes_ext_capa[] = {
 					 IEEE80211_MLD_CAP_OP_TID_TO_LINK_MAP_NEG_SUPP_SAME) |
 			FIELD_PREP_CONST(IEEE80211_MLD_CAP_OP_MAX_SIMUL_LINKS,
 					 MT7996_MAX_RADIOS - 1),
+		.ext_mld_capa_and_ops =
+			IEEE80211_EHT_ML_EXT_MLD_CAPA_EMLSR_ENA_ON_ONE_LINK,
 	}, {
 		.iftype = NL80211_IFTYPE_STATION,
 		.extended_capabilities = if_types_ext_capa_ap,
