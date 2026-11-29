@@ -2695,6 +2695,26 @@ u16 mt76_select_links(struct ieee80211_vif *vif, int max_active_links)
 }
 EXPORT_SYMBOL_GPL(mt76_select_links);
 
+enum ieee80211_neg_ttlm_res
+mt76_can_neg_ttlm(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
+		  struct ieee80211_neg_ttlm *neg_ttlm)
+{
+	u16 links = neg_ttlm->downlink[0];
+	int tid;
+
+	for (tid = 0; tid < IEEE80211_TTLM_NUM_TIDS; tid++)
+		if (neg_ttlm->downlink[tid] != links ||
+		    neg_ttlm->uplink[tid] != links)
+			return NEG_TTLM_RES_REJECT;
+
+	/* mac80211 limits the active links to the links of the mapping */
+	if ((links & vif->active_links) != vif->active_links)
+		return NEG_TTLM_RES_REJECT;
+
+	return NEG_TTLM_RES_ACCEPT;
+}
+EXPORT_SYMBOL_GPL(mt76_can_neg_ttlm);
+
 struct mt76_offchannel_cb_data {
 	struct mt76_phy *phy;
 	bool offchannel;
