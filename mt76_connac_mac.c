@@ -976,6 +976,9 @@ int mt76_connac2_reverse_frag0_hdr_trans(struct ieee80211_vif *vif,
 	struct ieee80211_hdr hdr;
 	u16 frame_control;
 
+	if (skb_headlen(skb) < hdr_offset + sizeof(*eth_hdr))
+		return -EINVAL;
+
 	if (le32_get_bits(rxd[3], MT_RXD3_NORMAL_ADDR_TYPE) !=
 	    MT_RXD3_NORMAL_U2M)
 		return -EINVAL;
