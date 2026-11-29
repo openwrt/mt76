@@ -576,11 +576,33 @@ static void mt7925_roc_abort_all(struct mt792x_phy *phy, u8 token, u8 bss_idx)
 	}
 }
 
+static bool mt7925_roc_clear(struct mt792x_phy *phy)
+{
+	bool active;
+
+	spin_lock_bh(&phy->roc_lock);
+	active = test_and_clear_bit(MT76_STATE_ROC, &phy->mt76->state);
+	spin_unlock_bh(&phy->roc_lock);
+
+	return active;
+}
+
+static bool mt7925_roc_granted(struct mt792x_phy *phy)
+{
+	bool granted;
+
+	spin_lock_bh(&phy->roc_lock);
+	granted = phy->roc_grant;
+	spin_unlock_bh(&phy->roc_lock);
+
+	return granted;
+}
+
 void mt7925_roc_abort_sync(struct mt792x_dev *dev)
 {
 	struct mt792x_phy *phy = &dev->phy;
 
-	if (!test_and_clear_bit(MT76_STATE_ROC, &phy->mt76->state))
+	if (!mt7925_roc_clear(phy))
 		return;
 
 	timer_delete_sync(&phy->roc_timer);
@@ -595,14 +617,18 @@ void mt7925_roc_work(struct work_struct *work)
 {
 	struct mt792x_phy *phy;
 	u8 token, bss_idx;
+	bool active;
 
 	phy = (struct mt792x_phy *)container_of(work, struct mt792x_phy,
 						roc_work);
 
+	spin_lock_bh(&phy->roc_lock);
 	token = phy->roc_token_id;
 	bss_idx = phy->roc_bss_idx;
+	active = test_and_clear_bit(MT76_STATE_ROC, &phy->mt76->state);
+	spin_unlock_bh(&phy->roc_lock);
 
-	if (!test_and_clear_bit(MT76_STATE_ROC, &phy->mt76->state))
+	if (!active)
 		return;
 
 	/* Before the abort round trip, so that no mgmt_tx joins the dead ROC */
@@ -622,7 +648,7 @@ static int mt7925_abort_roc(struct mt792x_phy *phy,
 	cancel_work_sync(&phy->roc_work);
 
 	mt792x_mutex_acquire(phy->dev);
-	if (test_and_clear_bit(MT76_STATE_ROC, &phy->mt76->state))
+	if (mt7925_roc_clear(phy))
 		err = mt7925_mcu_abort_roc(phy, mconf->mt76.idx,
 					   phy->roc_token_id);
 	mt792x_mutex_release(phy->dev);
@@ -642,7 +668,7 @@ static void mt7925_roc_stale_reclaim(struct mt792x_phy *phy)
 	timer_delete_sync(&phy->roc_timer);
 	cancel_work(&phy->roc_work);
 
-	if (!test_and_clear_bit(MT76_STATE_ROC, &phy->mt76->state))
+	if (!mt7925_roc_clear(phy))
 		return;
 
 	mt7925_roc_abort_all(phy, token, phy->roc_bss_idx);
@@ -662,22 +688,27 @@ static int mt7925_set_roc(struct mt792x_phy *phy,
 
 	mt7925_roc_stale_reclaim(phy);
 
-	if (test_and_set_bit(MT76_STATE_ROC, &phy->mt76->state))
+	spin_lock_bh(&phy->roc_lock);
+	if (test_and_set_bit(MT76_STATE_ROC, &phy->mt76->state)) {
+		spin_unlock_bh(&phy->roc_lock);
 		return -EBUSY;
+	}
 
 	token = ++phy->roc_token_id;
 	phy->roc_bss_idx = mconf->mt76.idx;
 	phy->roc_grant = false;
 	phy->roc_notify = type == MT7925_ROC_REQ_ROC;
+	spin_unlock_bh(&phy->roc_lock);
 
 	err = mt7925_mcu_set_roc(phy, mconf, chan, duration, type, token);
 	if (err < 0) {
-		clear_bit(MT76_STATE_ROC, &phy->mt76->state);
+		mt7925_roc_clear(phy);
 		goto out;
 	}
 
-	if (!wait_event_timeout(phy->roc_wait, phy->roc_grant, 4 * HZ)) {
-		clear_bit(MT76_STATE_ROC, &phy->mt76->state);
+	if (!wait_event_timeout(phy->roc_wait,
+				mt7925_roc_granted(phy), 4 * HZ)) {
+		mt7925_roc_clear(phy);
 		timer_delete_sync(&phy->roc_timer);
 		mt7925_mcu_abort_roc(phy, mconf->mt76.idx, phy->roc_token_id);
 		err = -ETIMEDOUT;
@@ -694,22 +725,27 @@ static int mt7925_set_mlo_roc(struct mt792x_phy *phy,
 	int err;
 	u8 token;
 
-	if (WARN_ON_ONCE(test_and_set_bit(MT76_STATE_ROC, &phy->mt76->state)))
+	spin_lock_bh(&phy->roc_lock);
+	if (WARN_ON_ONCE(test_and_set_bit(MT76_STATE_ROC, &phy->mt76->state))) {
+		spin_unlock_bh(&phy->roc_lock);
 		return -EBUSY;
+	}
 
 	token = ++phy->roc_token_id;
 	phy->roc_bss_idx = mconf->mt76.idx;
 	phy->roc_grant = false;
 	phy->roc_notify = false;
+	spin_unlock_bh(&phy->roc_lock);
 
 	err = mt7925_mcu_set_mlo_roc(phy, mconf, sel_links, 5, token);
 	if (err < 0) {
-		clear_bit(MT76_STATE_ROC, &phy->mt76->state);
+		mt7925_roc_clear(phy);
 		goto out;
 	}
 
-	if (!wait_event_timeout(phy->roc_wait, phy->roc_grant, 4 * HZ)) {
-		clear_bit(MT76_STATE_ROC, &phy->mt76->state);
+	if (!wait_event_timeout(phy->roc_wait,
+				mt7925_roc_granted(phy), 4 * HZ)) {
+		mt7925_roc_clear(phy);
 		timer_delete_sync(&phy->roc_timer);
 		mt7925_mcu_abort_roc(phy, mconf->mt76.idx, phy->roc_token_id);
 		err = -ETIMEDOUT;

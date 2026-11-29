@@ -419,11 +419,14 @@ static void mt7925_mcu_roc_handle_grant(struct mt792x_dev *dev,
 
 	duration = le32_to_cpu(grant->max_interval);
 
+	spin_lock_bh(&dev->phy.roc_lock);
 	if (grant->tokenid != dev->phy.roc_token_id ||
-	    !test_bit(MT76_STATE_ROC, &dev->phy.mt76->state))
+	    !test_bit(MT76_STATE_ROC, &dev->phy.mt76->state)) {
+		spin_unlock_bh(&dev->phy.roc_lock);
 		return;
+	}
 
-	/* timer_pending() signals the grant to mt7925_set_roc() and the TX path */
+	/* timer_pending() signals the grant to the TX path */
 	mod_timer(&dev->phy.roc_timer,
 		  jiffies + msecs_to_jiffies(duration));
 
@@ -435,6 +438,8 @@ static void mt7925_mcu_roc_handle_grant(struct mt792x_dev *dev,
 						IEEE80211_IFACE_ITER_RESUME_ALL,
 						mt7925_mcu_roc_iter, grant);
 	dev->phy.roc_grant = true;
+	spin_unlock_bh(&dev->phy.roc_lock);
+
 	wake_up(&dev->phy.roc_wait);
 }
 
