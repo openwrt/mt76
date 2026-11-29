@@ -1591,7 +1591,8 @@ void mt7925_queue_rx_skb(struct mt76_dev *mdev, enum mt76_rxq_id q,
 		mt7925_mcu_rx_event(dev, skb);
 		break;
 	case PKT_TYPE_TXS:
-		for (rxd += 2; rxd + 8 <= end; rxd += 8)
+		for (rxd += MT_TXS_HDR_SIZE; rxd + MT_TXS_SIZE <= end;
+		     rxd += MT_TXS_SIZE)
 			mt7925_mac_add_txs(dev, rxd);
 		dev_kfree_skb(skb);
 		break;
