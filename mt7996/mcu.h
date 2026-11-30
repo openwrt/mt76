@@ -329,6 +329,21 @@ struct all_sta_trx_rate {
 	u8 __rsv2;
 } __packed;
 
+struct all_sta_adm_stat {
+	__le16 wlan_idx;
+	u8 rsv[2];
+	__le32 tx_bytes[IEEE80211_NUM_ACS];
+	__le32 rx_bytes[IEEE80211_NUM_ACS];
+} __packed;
+
+struct all_sta_adm_stat_ext {
+	struct all_sta_adm_stat stat;
+	__le32 tx_bytes_failed[IEEE80211_NUM_ACS];
+} __packed;
+
+#define MT7996_ADM_STAT_PER_EVENT	40
+#define MT7996_ADM_STAT_EXT_PER_EVENT	25
+
 struct mt7996_mcu_all_sta_info_event {
 	u8 rsv[4];
 	__le16 tag;
@@ -340,12 +355,7 @@ struct mt7996_mcu_all_sta_info_event {
 
 	union {
 		DECLARE_FLEX_ARRAY(struct all_sta_trx_rate, rate);
-		DECLARE_FLEX_ARRAY(struct {
-			__le16 wlan_idx;
-			u8 rsv[2];
-			__le32 tx_bytes[IEEE80211_NUM_ACS];
-			__le32 rx_bytes[IEEE80211_NUM_ACS];
-		} __packed, adm_stat);
+		DECLARE_FLEX_ARRAY(struct all_sta_adm_stat, adm_stat);
 
 		DECLARE_FLEX_ARRAY(struct {
 			__le16 wlan_idx;
