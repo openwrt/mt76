@@ -257,6 +257,7 @@ static int mt7615_add_interface(struct ieee80211_hw *hw,
 	/* a beaconing vif wants other BSSs' beacons and no runtime PM */
 	if (mt7615_vif_sends_beacons(vif)) {
 		phy->n_beacon_vif++;
+		phy->rxfilter &= ~MT_WF_RFCR_DROP_OTHER_BEACON;
 		mt76_clear(dev, MT_WF_RFCR(ext_phy),
 			   MT_WF_RFCR_DROP_OTHER_BEACON);
 	}
@@ -541,7 +542,8 @@ static void mt7615_configure_filter(struct ieee80211_hw *hw,
 			   MT_WF_RFCR_DROP_UNWANTED_CTL |
 			   MT_WF_RFCR_DROP_STBC_MULTI);
 
-	if (phy->n_beacon_vif || !mt7615_firmware_offload(dev))
+	if (phy->n_beacon_vif || !mt7615_firmware_offload(dev) ||
+	    (*total_flags & (FIF_OTHER_BSS | FIF_BCN_PRBRESP_PROMISC)))
 		phy->rxfilter &= ~MT_WF_RFCR_DROP_OTHER_BEACON;
 
 	MT76_FILTER(OTHER_BSS, MT_WF_RFCR_DROP_OTHER_TIM |
@@ -637,7 +639,7 @@ static void mt7615_bss_info_changed(struct ieee80211_hw *hw,
 						  info);
 
 	if (changed & BSS_CHANGED_ASSOC) {
-		mt7615_mac_set_beacon_filter(phy, vif, vif->cfg.assoc);
+		mt7615_mac_set_beacon_filter(phy, vif);
 		if (!vif->cfg.assoc) {
 			mvif->gtk_rekey_offload = false;
 			mvif->mt76.rx_group_pn.key_mask = 0;

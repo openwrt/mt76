@@ -2278,12 +2278,21 @@ stop:
 	return 0;
 }
 
+static void
+mt7615_mac_sta_assoc_iter(void *priv, u8 *mac, struct ieee80211_vif *vif)
+{
+	bool *assoc = priv;
+
+	if (vif->type == NL80211_IFTYPE_STATION && vif->cfg.assoc)
+		*assoc = true;
+}
+
 int mt7615_mac_set_beacon_filter(struct mt7615_phy *phy,
-				 struct ieee80211_vif *vif,
-				 bool enable)
+				 struct ieee80211_vif *vif)
 {
 	struct mt7615_dev *dev = phy->dev;
 	bool ext_phy = phy != &dev->phy;
+	bool assoc = false;
 	int err;
 
 	if (!mt7615_firmware_offload(dev))
@@ -2293,14 +2302,24 @@ int mt7615_mac_set_beacon_filter(struct mt7615_phy *phy,
 	if (err)
 		return err;
 
-	if (phy->n_beacon_vif) {
+	if (phy->n_beacon_vif)
 		vif->driver_flags &= ~IEEE80211_VIF_BEACON_FILTER;
-		mt76_clear(dev, MT_WF_RFCR(ext_phy),
-			   MT_WF_RFCR_DROP_OTHER_BEACON);
-	} else {
+	else
 		vif->driver_flags |= IEEE80211_VIF_BEACON_FILTER;
+
+	ieee80211_iterate_active_interfaces_atomic(phy->mt76->hw,
+			IEEE80211_IFACE_ITER_RESUME_ALL,
+			mt7615_mac_sta_assoc_iter, &assoc);
+
+	/* mt7615_configure_filter() writes phy->rxfilter to MT_WF_RFCR */
+	if (assoc && !phy->n_beacon_vif) {
+		phy->rxfilter |= MT_WF_RFCR_DROP_OTHER_BEACON;
 		mt76_set(dev, MT_WF_RFCR(ext_phy),
 			 MT_WF_RFCR_DROP_OTHER_BEACON);
+	} else {
+		phy->rxfilter &= ~MT_WF_RFCR_DROP_OTHER_BEACON;
+		mt76_clear(dev, MT_WF_RFCR(ext_phy),
+			   MT_WF_RFCR_DROP_OTHER_BEACON);
 	}
 
 	return 0;
