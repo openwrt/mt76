@@ -2336,6 +2336,9 @@ mt7996_sta_state(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 
 	if (old_state == IEEE80211_STA_AUTH &&
 	    new_state == IEEE80211_STA_ASSOC) {
+		struct mt7996_sta *msta = (struct mt7996_sta *)sta->drv_priv;
+
+		clear_bit(MT7996_STA_FLAG_DISCONNECT_QUEUED, &msta->flags);
 		mt7996_set_active_links(vif);
 		ev = MT76_STA_EVENT_ASSOC;
 	} else if (old_state == IEEE80211_STA_ASSOC &&
@@ -2436,11 +2439,18 @@ static void mt7996_tx(struct ieee80211_hw *hw,
 	}
 
 	if (msta) {
+		struct ieee80211_hdr *hdr = (struct ieee80211_hdr *)skb->data;
 		struct mt7996_sta_link *msta_link;
 
 		msta_link = mt7996_sta_link(msta, link_id);
 		if (msta_link)
 			wcid = &msta_link->wcid;
+
+		if (!(info->flags & IEEE80211_TX_CTL_HW_80211_ENCAP) &&
+		    (ieee80211_is_disassoc(hdr->frame_control) ||
+		     ieee80211_is_deauth(hdr->frame_control)))
+			set_bit(MT7996_STA_FLAG_DISCONNECT_QUEUED,
+				&msta->flags);
 	}
 	mt76_tx(mphy, control->sta, mt7996_get_tx_wcid(wcid), skb);
 unlock:

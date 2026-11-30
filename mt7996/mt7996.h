@@ -324,6 +324,10 @@ struct mt7996_sta_ba {
 	bool amsdu;
 };
 
+enum mt7996_sta_flags {
+	MT7996_STA_FLAG_DISCONNECT_QUEUED,
+};
+
 struct mt7996_sta {
 	struct mt7996_sta_link deflink; /* must be first */
 	struct mt7996_sta_link __rcu *link[IEEE80211_MLD_MAX_NUM_LINKS];
@@ -334,6 +338,7 @@ struct mt7996_sta {
 	u16 fw_mld_idx;
 	u8 eml_bands;
 
+	unsigned long flags;
 	unsigned long wcid_flags;
 	u16 airtime_weight;
 

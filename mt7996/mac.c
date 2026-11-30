@@ -1085,6 +1085,10 @@ int mt7996_tx_prepare_skb(struct mt76_dev *mdev, void *txwi_ptr,
 	if (unlikely(tx_info->skb->len <= ETH_HLEN))
 		return -EINVAL;
 
+	if (msta && test_bit(MT7996_STA_FLAG_DISCONNECT_QUEUED, &msta->flags) &&
+	    (is_8023 || ieee80211_is_data(hdr->frame_control)))
+		return MT76_TX_DROPPED;
+
 	if (!wcid)
 		wcid = &dev->mt76.global_wcid;
 
