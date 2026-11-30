@@ -1016,6 +1016,24 @@ mt7996_mcu_rx_airtime(struct mt7996_dev *dev,
 	rcu_read_unlock();
 }
 
+static u32
+mt7996_mcu_adm_stat_size(struct mt7996_mcu_all_sta_info_event *res)
+{
+	u32 hdr_len = offsetof(typeof(*res), adm_stat) -
+		      offsetof(typeof(*res), tag);
+	u16 len = le16_to_cpu(res->len);
+
+	if (len == hdr_len + MT7996_ADM_STAT_PER_EVENT *
+		   sizeof(struct all_sta_adm_stat))
+		return sizeof(struct all_sta_adm_stat);
+
+	if (len == hdr_len + MT7996_ADM_STAT_EXT_PER_EVENT *
+		   sizeof(struct all_sta_adm_stat_ext))
+		return sizeof(struct all_sta_adm_stat_ext);
+
+	return 0;
+}
+
 static void
 mt7996_mcu_rx_all_sta_info_event(struct mt7996_dev *dev, struct sk_buff *skb)
 {
@@ -1039,7 +1057,9 @@ mt7996_mcu_rx_all_sta_info_event(struct mt7996_dev *dev, struct sk_buff *skb)
 		elem_size = sizeof(res->rate[0]);
 		break;
 	case UNI_ALL_STA_TXRX_ADM_STAT:
-		elem_size = sizeof(res->adm_stat[0]);
+		elem_size = mt7996_mcu_adm_stat_size(res);
+		if (!elem_size)
+			return;
 		break;
 	case UNI_ALL_STA_TXRX_MSDU_COUNT:
 		elem_size = sizeof(res->msdu_cnt[0]);
@@ -1060,6 +1080,7 @@ mt7996_mcu_rx_all_sta_info_event(struct mt7996_dev *dev, struct sk_buff *skb)
 	}
 
 	for (i = 0; i < sta_num; i++) {
+		struct all_sta_adm_stat *adm;
 		u8 ac;
 		u16 wlan_idx;
 		struct mt76_wcid *wcid;
@@ -1075,7 +1096,8 @@ mt7996_mcu_rx_all_sta_info_event(struct mt7996_dev *dev, struct sk_buff *skb)
 			mt7996_mcu_update_tx_rate(dev, wcid, &res->rate[i]);
 			break;
 		case UNI_ALL_STA_TXRX_ADM_STAT:
-			wlan_idx = le16_to_cpu(res->adm_stat[i].wlan_idx);
+			adm = (void *)res->adm_stat + i * elem_size;
+			wlan_idx = le16_to_cpu(adm->wlan_idx);
 			wcid = mt76_wcid_ptr(dev, wlan_idx);
 
 			if (!wcid)
@@ -1083,9 +1105,9 @@ mt7996_mcu_rx_all_sta_info_event(struct mt7996_dev *dev, struct sk_buff *skb)
 
 			for (ac = 0; ac < IEEE80211_NUM_ACS; ac++) {
 				wcid->stats.tx_bytes +=
-					le32_to_cpu(res->adm_stat[i].tx_bytes[ac]);
+					le32_to_cpu(adm->tx_bytes[ac]);
 				wcid->stats.rx_bytes +=
-					le32_to_cpu(res->adm_stat[i].rx_bytes[ac]);
+					le32_to_cpu(adm->rx_bytes[ac]);
 			}
 			break;
 		case UNI_ALL_STA_TXRX_MSDU_COUNT:
