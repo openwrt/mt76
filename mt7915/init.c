@@ -50,16 +50,17 @@ static ssize_t mt7915_thermal_temp_show(struct device *dev,
 	struct mt7915_phy *phy = dev_get_drvdata(dev);
 	int i = to_sensor_dev_attr(attr)->index;
 	int temperature;
+	int ret;
 
 	switch (i) {
 	case 0:
 		mutex_lock(&phy->dev->mt76.mutex);
-		temperature = mt7915_mcu_get_temperature(phy);
+		ret = mt7915_mcu_get_temperature(phy, &temperature);
 		mutex_unlock(&phy->dev->mt76.mutex);
-		if (temperature < 0)
-			return temperature;
+		if (ret)
+			return ret;
 		/* display in millidegree celcius */
-		return sprintf(buf, "%u\n", temperature * 1000);
+		return sprintf(buf, "%d\n", temperature * 1000);
 	case 1:
 	case 2:
 		return sprintf(buf, "%u\n",
@@ -180,13 +181,13 @@ static const struct thermal_cooling_device_ops mt7915_thermal_ops = {
 static int mt7915_thermal_get_temp(struct thermal_zone_device *tz, int *temp)
 {
 	struct mt7915_phy *phy = thermal_zone_device_priv(tz);
-	int val;
+	int val, ret;
 
 	mutex_lock(&phy->dev->mt76.mutex);
-	val = mt7915_mcu_get_temperature(phy);
+	ret = mt7915_mcu_get_temperature(phy, &val);
 	mutex_unlock(&phy->dev->mt76.mutex);
-	if (val < 0)
-		return val;
+	if (ret)
+		return ret;
 
 	*temp = val * 1000;
 	return 0;
