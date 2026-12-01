@@ -40,6 +40,7 @@ int mt7996_run(struct mt7996_phy *phy)
 		goto disable_radio;
 
 	set_bit(MT76_STATE_RUNNING, &phy->mt76->state);
+	mt7996_mac_set_coverage_class(phy);
 
 	ieee80211_queue_delayed_work(dev->mphy.hw, &phy->mt76->mac_work,
 				     MT7996_WATCHDOG_TIME);
