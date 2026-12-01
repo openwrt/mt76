@@ -5330,8 +5330,11 @@ void mt7996_mcu_update_sta_rec_bw(void *data, struct ieee80211_sta *sta)
 	}
 	mt7996_mcu_sta_rate_ctrl_tlv(skb, dev, vif, link_conf, link_sta, link);
 
-	mt76_mcu_skb_send_msg(&dev->mt76, skb,
-			      MCU_WMWA_UNI_CMD(STA_REC_UPDATE), true);
+	if (mt76_mcu_skb_send_msg(&dev->mt76, skb,
+				  MCU_WMWA_UNI_CMD(STA_REC_UPDATE), true))
+		return;
+
+	mt7996_mcu_add_rate_ctrl_fixed(dev, msta, vif, link_id);
 }
 
 static int
