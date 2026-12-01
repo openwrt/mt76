@@ -28,7 +28,7 @@ static ssize_t mt7921_thermal_temp_show(struct device *dev,
 		if (temperature < 0)
 			return temperature;
 		/* display in millidegree Celsius */
-		return sprintf(buf, "%u\n", temperature * 1000);
+		return sysfs_emit(buf, "%u\n", temperature * 1000);
 	}
 	default:
 		return -EINVAL;
