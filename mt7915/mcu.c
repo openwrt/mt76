@@ -4117,10 +4117,11 @@ int mt7915_mcu_set_txpower_sku(struct mt7915_phy *phy)
 	skb_put_data(skb, &la.mcs[0], len[SKU_HT_BW20]);
 	skb_put_data(skb, &la.mcs[1], len[SKU_HT_BW40]);
 
-	/* vht */
+	/* vht, MCS 10 and 11 take the MCS 9 limit */
 	for (i = 0; i < 4; i++) {
 		skb_put_data(skb, &la.mcs[i], sizeof(la.mcs[i]));
-		skb_put_zero(skb, 2);  /* padding */
+		skb_put_u8(skb, la.mcs[i][9]);
+		skb_put_u8(skb, la.mcs[i][9]);
 	}
 
 	/* he */
