@@ -3667,6 +3667,8 @@ int mt7915_mcu_get_chan_mib_info(struct mt7915_phy *phy, bool chan_switch)
 	if (chan_switch)
 		goto out;
 
+	cc_tx = state_ts->cc_tx + max_t(s32, cc_tx - state_ts->cc_tx, 0);
+
 	state->cc_tx += cc_tx - state_ts->cc_tx;
 	state->cc_bss_rx += __res_u64(2) - state_ts->cc_bss_rx;
 	state->cc_rx += __res_u64(2) + __res_u64(3) - state_ts->cc_rx;
