@@ -20,15 +20,16 @@ static ssize_t mt7925_thermal_temp_show(struct device *dev,
 		struct mt792x_phy *phy = dev_get_drvdata(dev);
 		struct mt792x_dev *mdev = phy->dev;
 		int temperature;
+		int ret;
 
 		mt792x_mutex_acquire(mdev);
-		temperature = mt7925_mcu_get_temperature(phy);
+		ret = mt7925_mcu_get_temperature(phy, &temperature);
 		mt792x_mutex_release(mdev);
 
-		if (temperature < 0)
-			return temperature;
+		if (ret)
+			return ret;
 		/* display in millidegree Celsius */
-		return sysfs_emit(buf, "%u\n", temperature * 1000);
+		return sysfs_emit(buf, "%d\n", temperature * 1000);
 	}
 	default:
 		return -EINVAL;
