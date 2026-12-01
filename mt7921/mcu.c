@@ -43,12 +43,6 @@ int mt7921_mcu_parse_response(struct mt76_dev *mdev, int cmd,
 	    cmd == MCU_CMD(PATCH_FINISH_REQ)) {
 		skb_pull(skb, sizeof(*rxd) - 4);
 		ret = *skb->data;
-	} else if (cmd == MCU_EXT_CMD(THERMAL_CTRL)) {
-		if (skb->len < sizeof(*rxd) + 4 + sizeof(__le32))
-			return -EINVAL;
-
-		skb_pull(skb, sizeof(*rxd) + 4);
-		ret = le32_to_cpu(*(__le32 *)skb->data);
 	} else if (cmd == MCU_UNI_CMD(DEV_INFO_UPDATE) ||
 		   cmd == MCU_UNI_CMD(BSS_INFO_UPDATE) ||
 		   cmd == MCU_UNI_CMD(STA_REC_UPDATE) ||
@@ -1551,7 +1545,7 @@ int mt7921_mcu_set_clc(struct mt792x_dev *dev, u8 *alpha2,
 	return 0;
 }
 
-int mt7921_mcu_get_temperature(struct mt792x_phy *phy)
+int mt7921_mcu_get_temperature(struct mt792x_phy *phy, int *temp)
 {
 	struct mt792x_dev *dev = phy->dev;
 	struct {
@@ -1563,9 +1557,27 @@ int mt7921_mcu_get_temperature(struct mt792x_phy *phy)
 		.ctrl_id = THERMAL_SENSOR_TEMP_QUERY,
 		.band_idx = phy->mt76->band_idx,
 	};
+	struct {
+		u8 rsv[4];
+		__le32 temperature;
+	} __packed * res;
+	struct sk_buff *skb;
+	int ret;
 
-	return mt76_mcu_send_msg(&dev->mt76, MCU_EXT_CMD(THERMAL_CTRL), &req,
-				 sizeof(req), true);
+	ret = mt76_mcu_send_and_get_msg(&dev->mt76, MCU_EXT_CMD(THERMAL_CTRL),
+					&req, sizeof(req), true, &skb);
+	if (ret)
+		return ret;
+	if (skb->len < sizeof(*res)) {
+		dev_kfree_skb(skb);
+		return -EINVAL;
+	}
+
+	res = (void *)skb->data;
+	*temp = (s32)le32_to_cpu(res->temperature);
+	dev_kfree_skb(skb);
+
+	return 0;
 }
 
 int mt7921_mcu_wf_rf_pin_ctrl(struct mt792x_phy *phy, u8 action)
