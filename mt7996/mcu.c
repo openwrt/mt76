@@ -2349,7 +2349,7 @@ mt7996_mcu_bss_he_tlv(struct sk_buff *skb, struct ieee80211_vif *vif,
 
 static void
 mt7996_mcu_bss_mbssid_tlv(struct sk_buff *skb, struct ieee80211_bss_conf *link_conf,
-			  bool enable)
+			  struct mt76_vif_link *tx_mlink, bool enable)
 {
 	struct bss_info_uni_mbssid *mbssid;
 	struct tlv *tlv;
@@ -2364,7 +2364,7 @@ mt7996_mcu_bss_mbssid_tlv(struct sk_buff *skb, struct ieee80211_bss_conf *link_c
 	if (enable) {
 		mbssid->max_indicator = link_conf->bssid_indicator;
 		mbssid->mbss_idx = link_conf->bssid_index;
-		mbssid->tx_bss_omac_idx = 0;
+		mbssid->tx_bss_omac_idx = tx_mlink ? tx_mlink->omac_idx : 0;
 	}
 }
 
@@ -2595,13 +2595,96 @@ __mt7996_mcu_alloc_bss_req(struct mt76_dev *dev, struct mt76_vif_link *mvif, int
 	return skb;
 }
 
+static struct mt76_vif_link *
+mt7996_mbssid_tx_mlink(struct mt7996_dev *dev,
+		       struct ieee80211_bss_conf *link_conf,
+		       struct ieee80211_bss_conf *tx_conf,
+		       struct mt76_vif_link *mlink)
+{
+	struct mt7996_vif *mvif;
+
+	if (!tx_conf)
+		return NULL;
+
+	if (tx_conf == link_conf)
+		return mlink;
+
+	mvif = (struct mt7996_vif *)tx_conf->vif->drv_priv;
+	if (!(mvif->mt76.valid_links & BIT(tx_conf->link_id)))
+		return NULL;
+
+	return mt76_vif_link(&dev->mt76, tx_conf->vif, tx_conf->link_id);
+}
+
+struct mt7996_mbssid_tx_data {
+	struct mt7996_dev *dev;
+	struct ieee80211_bss_conf *tx_conf;
+	struct mt76_vif_link *tx_mlink;
+};
+
+static void
+mt7996_mbssid_nontx_update_iter(void *priv, u8 *mac, struct ieee80211_vif *vif)
+{
+	struct mt7996_vif *mvif = (struct mt7996_vif *)vif->drv_priv;
+	struct mt7996_mbssid_tx_data *data = priv;
+	struct mt7996_dev *dev = data->dev;
+	struct ieee80211_bss_conf *conf;
+	unsigned int link_id;
+
+	if (vif->type != NL80211_IFTYPE_AP)
+		return;
+
+	for_each_vif_active_link(vif, conf, link_id) {
+		struct mt76_vif_link *mlink;
+		struct sk_buff *skb;
+
+		if (!conf->nontransmitted ||
+		    rcu_access_pointer(conf->tx_bss_conf) != data->tx_conf ||
+		    !(mvif->mt76.valid_links & BIT(link_id)))
+			continue;
+
+		mlink = mt76_vif_link(&dev->mt76, vif, link_id);
+		if (!mlink)
+			continue;
+
+		skb = __mt7996_mcu_alloc_bss_req(&dev->mt76, mlink,
+						 MT7996_BSS_UPDATE_MAX_SIZE);
+		if (IS_ERR(skb))
+			return;
+
+		mt7996_mcu_bss_mbssid_tlv(skb, conf, data->tx_mlink, true);
+		mt76_mcu_skb_send_msg(&dev->mt76, skb,
+				      MCU_WMWA_UNI_CMD(BSS_INFO_UPDATE), true);
+	}
+}
+
+static void
+mt7996_mcu_mbssid_nontx_update(struct mt7996_dev *dev,
+			       struct ieee80211_bss_conf *tx_conf,
+			       struct mt76_vif_link *tx_mlink)
+{
+	struct mt7996_mbssid_tx_data data = {
+		.dev = dev,
+		.tx_conf = tx_conf,
+		.tx_mlink = tx_mlink,
+	};
+
+	ieee80211_iterate_active_interfaces_mtx(mt76_hw(dev),
+						IEEE80211_IFACE_ITER_NORMAL,
+						mt7996_mbssid_nontx_update_iter,
+						&data);
+}
+
 int mt7996_mcu_add_bss_info(struct mt7996_phy *phy, struct ieee80211_vif *vif,
 			    struct ieee80211_bss_conf *link_conf,
 			    struct mt76_vif_link *mlink,
 			    struct mt7996_sta_link *msta_link, int enable)
 {
+	struct ieee80211_bss_conf *tx_conf = NULL;
+	struct mt76_vif_link *tx_mlink = NULL;
 	struct mt7996_dev *dev = phy->dev;
 	struct sk_buff *skb;
+	int ret;
 
 	if (mlink->omac_idx >= REPEATER_BSSID_START) {
 		mt7996_mcu_muar_config(dev, mlink, link_conf->addr, false, enable);
@@ -2636,13 +2719,25 @@ int mt7996_mcu_add_bss_info(struct mt7996_phy *phy, struct ieee80211_vif *vif,
 		/* this tag is necessary no matter if the vif is MLD */
 		link = container_of(mlink, struct mt7996_vif_link, mt76);
 		mt7996_mcu_bss_mld_tlv(skb, link_conf, link);
+
+		tx_conf = wiphy_dereference(phy->mt76->hw->wiphy,
+					    link_conf->tx_bss_conf);
+		tx_mlink = mt7996_mbssid_tx_mlink(dev, link_conf, tx_conf,
+						  mlink);
 	}
 
-	mt7996_mcu_bss_mbssid_tlv(skb, link_conf, enable);
+	if (!tx_conf || tx_mlink)
+		mt7996_mcu_bss_mbssid_tlv(skb, link_conf, tx_mlink, enable);
 
 out:
-	return mt76_mcu_skb_send_msg(&dev->mt76, skb,
-				     MCU_WMWA_UNI_CMD(BSS_INFO_UPDATE), true);
+	ret = mt76_mcu_skb_send_msg(&dev->mt76, skb,
+				    MCU_WMWA_UNI_CMD(BSS_INFO_UPDATE), true);
+	if (ret || tx_conf != link_conf || mlink->offchannel)
+		return ret;
+
+	mt7996_mcu_mbssid_nontx_update(dev, tx_conf, mlink);
+
+	return 0;
 }
 
 int mt7996_mcu_update_bss_rfch(struct mt7996_phy *phy, struct mt7996_vif_link *link)
