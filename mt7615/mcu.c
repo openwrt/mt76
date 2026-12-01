@@ -154,13 +154,6 @@ int mt7615_mcu_parse_response(struct mt76_dev *mdev, int cmd,
 	if (cmd == MCU_CMD(PATCH_SEM_CONTROL)) {
 		skb_pull(skb, sizeof(*rxd) - 4);
 		ret = *skb->data;
-	} else if (cmd == MCU_EXT_CMD(THERMAL_CTRL)) {
-		if (skb->len < sizeof(*rxd) + (is_mt7663(mdev) ? 8 : 4))
-			return -EMSGSIZE;
-		skb_pull(skb, sizeof(*rxd));
-		if (is_mt7663(mdev))
-			skb_pull(skb, 4);
-		ret = le32_to_cpu(*(__le32 *)skb->data);
 	} else if (cmd == MCU_EXT_QUERY(RF_REG_ACCESS)) {
 		if (skb->len < sizeof(*rxd) + 8 + sizeof(__le32))
 			return -EMSGSIZE;
@@ -2194,15 +2187,33 @@ int mt7615_mcu_set_chan_info(struct mt7615_phy *phy, int cmd)
 	return mt76_mcu_send_msg(&dev->mt76, cmd, &req, sizeof(req), true);
 }
 
-int mt7615_mcu_get_temperature(struct mt7615_dev *dev)
+int mt7615_mcu_get_temperature(struct mt7615_dev *dev, int *temp)
 {
 	struct {
 		u8 action;
 		u8 rsv[3];
 	} req = {};
+	int hdr_len = sizeof(struct mt7615_mcu_rxd);
+	struct sk_buff *skb;
+	int ret;
 
-	return mt76_mcu_send_msg(&dev->mt76, MCU_EXT_CMD(THERMAL_CTRL),
-				 &req, sizeof(req), true);
+	ret = mt76_mcu_send_and_get_msg(&dev->mt76, MCU_EXT_CMD(THERMAL_CTRL),
+					&req, sizeof(req), true, &skb);
+	if (ret)
+		return ret;
+
+	if (is_mt7663(&dev->mt76))
+		hdr_len += 4;
+
+	if (skb->len < hdr_len + sizeof(__le32)) {
+		dev_kfree_skb(skb);
+		return -EMSGSIZE;
+	}
+
+	*temp = (s32)le32_to_cpu(*(__le32 *)(skb->data + hdr_len));
+	dev_kfree_skb(skb);
+
+	return 0;
 }
 
 int mt7615_mcu_set_test_param(struct mt7615_dev *dev, u8 param, bool test_mode,
