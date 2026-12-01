@@ -2275,14 +2275,17 @@ mt7996_mcu_add_uni_tlv(struct sk_buff *skb, u16 tag, u16 len)
 }
 
 static void
-mt7996_mcu_bss_rfch_tlv(struct sk_buff *skb, struct mt7996_phy *phy)
+mt7996_mcu_bss_rfch_tlv(struct sk_buff *skb, struct mt7996_phy *phy,
+			struct mt76_vif_link *mlink)
 {
 	static const u8 rlm_ch_band[] = {
 		[NL80211_BAND_2GHZ] = 1,
 		[NL80211_BAND_5GHZ] = 2,
 		[NL80211_BAND_6GHZ] = 3,
 	};
-	struct cfg80211_chan_def *chandef = &phy->mt76->chandef;
+	struct cfg80211_chan_def *chandef = mlink->offchannel ?
+					    &phy->mt76->chandef :
+					    &phy->mt76->main_chandef;
 	struct bss_rlm_tlv *ch;
 	struct tlv *tlv;
 	int freq1 = chandef->center_freq1;
@@ -2707,7 +2710,7 @@ int mt7996_mcu_add_bss_info(struct mt7996_phy *phy, struct ieee80211_vif *vif,
 	if (enable) {
 		struct mt7996_vif_link *link;
 
-		mt7996_mcu_bss_rfch_tlv(skb, phy);
+		mt7996_mcu_bss_rfch_tlv(skb, phy, mlink);
 		mt7996_mcu_bss_bmc_tlv(skb, mlink, phy);
 		mt7996_mcu_bss_ra_tlv(skb, phy);
 		mt7996_mcu_bss_txcmd_tlv(skb, true);
@@ -2750,7 +2753,7 @@ int mt7996_mcu_update_bss_rfch(struct mt7996_phy *phy, struct mt7996_vif_link *l
 	if (IS_ERR(skb))
 		return PTR_ERR(skb);
 
-	mt7996_mcu_bss_rfch_tlv(skb, phy);
+	mt7996_mcu_bss_rfch_tlv(skb, phy, &link->mt76);
 
 	return mt76_mcu_skb_send_msg(&dev->mt76, skb,
 				     MCU_WMWA_UNI_CMD(BSS_INFO_UPDATE), true);
