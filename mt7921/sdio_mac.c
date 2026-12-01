@@ -190,6 +190,9 @@ int mt7921s_mac_reset(struct mt792x_dev *dev)
 	if (err)
 		goto out;
 
+	/* the reloaded firmware is back to its default power setting */
+	mt76_connac_mcu_set_deep_sleep(&dev->mt76, dev->pm.ds_enable);
+
 	err = __mt7921_start(&dev->phy);
 out:
 

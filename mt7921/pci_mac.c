@@ -121,6 +121,9 @@ int mt7921e_mac_reset(struct mt792x_dev *dev)
 	if (err)
 		goto out;
 
+	/* the reloaded firmware is back to its default power setting */
+	mt76_connac_mcu_set_deep_sleep(&dev->mt76, dev->pm.ds_enable);
+
 	if (is_mt7922(&dev->mt76)) {
 		err = mt792x_mcu_set_dyn_pcie_gen(dev);
 		if (err)

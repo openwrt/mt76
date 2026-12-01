@@ -199,6 +199,9 @@ int mt7925e_mac_reset(struct mt792x_dev *dev)
 	if (err)
 		goto out;
 
+	/* the reloaded firmware is back to its default power setting */
+	mt7925_mcu_set_deep_sleep(dev, dev->pm.ds_enable);
+
 	if (is_mt7927(&dev->mt76)) {
 		err = mt7925_mcu_set_dbdc(&dev->mphy, true);
 		if (err)
