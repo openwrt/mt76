@@ -1077,7 +1077,7 @@ int mt7925_mcu_fw_log_2_host(struct mt792x_dev *dev, u8 ctrl)
 	return ret;
 }
 
-int mt7925_mcu_get_temperature(struct mt792x_phy *phy)
+int mt7925_mcu_get_temperature(struct mt792x_phy *phy, int *temp)
 {
 	struct {
 		u8 _rsv[4];
@@ -1094,8 +1094,8 @@ int mt7925_mcu_get_temperature(struct mt792x_phy *phy)
 		__le32 temperature;
 	} __packed * evt;
 	struct mt792x_dev *dev = phy->dev;
-	int temperature, ret;
 	struct sk_buff *skb;
+	int ret;
 
 	ret = mt76_mcu_send_and_get_msg(&dev->mt76,
 					MCU_WM_UNI_CMD_QUERY(THERMAL),
@@ -1110,11 +1110,11 @@ int mt7925_mcu_get_temperature(struct mt792x_phy *phy)
 	skb_pull(skb, 4 + sizeof(struct tlv));
 	evt = (struct mt7925_thermal_evt *)skb->data;
 
-	temperature = le32_to_cpu(evt->temperature);
+	*temp = (s32)le32_to_cpu(evt->temperature);
 
 	dev_kfree_skb(skb);
 
-	return temperature;
+	return 0;
 }
 
 static void
