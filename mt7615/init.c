@@ -21,19 +21,20 @@ static ssize_t mt7615_thermal_show_temp(struct device *dev,
 {
 	struct mt7615_dev *mdev = dev_get_drvdata(dev);
 	int temperature;
+	int ret;
 
 	if (!mt7615_wait_for_mcu_init(mdev))
 		return 0;
 
 	mt7615_mutex_acquire(mdev);
-	temperature = mt7615_mcu_get_temperature(mdev);
+	ret = mt7615_mcu_get_temperature(mdev, &temperature);
 	mt7615_mutex_release(mdev);
 
-	if (temperature < 0)
-		return temperature;
+	if (ret)
+		return ret;
 
 	/* display in millidegree celcius */
-	return sprintf(buf, "%u\n", temperature * 1000);
+	return sprintf(buf, "%d\n", temperature * 1000);
 }
 
 static SENSOR_DEVICE_ATTR(temp1_input, 0444, mt7615_thermal_show_temp,
