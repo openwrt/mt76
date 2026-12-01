@@ -1504,6 +1504,47 @@ out:
 }
 
 static void
+mt7996_bss_rfch_update_iter(void *data, u8 *mac, struct ieee80211_vif *vif)
+{
+	struct ieee80211_bss_conf *link_conf;
+	struct mt7996_phy *phy = data;
+	unsigned int link_id;
+
+	if (vif->type == NL80211_IFTYPE_MONITOR)
+		return;
+
+	for_each_vif_active_link(vif, link_conf, link_id) {
+		struct mt7996_vif_link *link;
+
+		link = mt7996_vif_link(phy->dev, vif, link_id);
+		if (!link || mt7996_vif_link_phy(link) != phy)
+			continue;
+
+		mt7996_mcu_update_bss_rfch(phy, link);
+	}
+}
+
+static void
+mt7996_change_chanctx(struct ieee80211_hw *hw,
+		      struct ieee80211_chanctx_conf *conf, u32 changed)
+{
+	struct mt76_chanctx *ctx = (struct mt76_chanctx *)conf->drv_priv;
+	struct mt7996_phy *phy = ctx->phy->priv;
+	struct mt7996_dev *dev = phy->dev;
+
+	mt76_change_chanctx(hw, conf, changed);
+
+	if (!(changed & IEEE80211_CHANCTX_CHANGE_WIDTH))
+		return;
+
+	mutex_lock(&dev->mt76.mutex);
+	ieee80211_iterate_active_interfaces_mtx(hw, IEEE80211_IFACE_ITER_NORMAL,
+						mt7996_bss_rfch_update_iter,
+						phy);
+	mutex_unlock(&dev->mt76.mutex);
+}
+
+static void
 mt7996_sta_deflink_set(struct ieee80211_sta *sta, unsigned int link_id,
 		       int idx)
 {
@@ -4394,7 +4435,7 @@ out:
 const struct ieee80211_ops mt7996_ops = {
 	.add_chanctx = mt76_add_chanctx,
 	.remove_chanctx = mt76_remove_chanctx,
-	.change_chanctx = mt76_change_chanctx,
+	.change_chanctx = mt7996_change_chanctx,
 	.assign_vif_chanctx = mt76_assign_vif_chanctx,
 	.unassign_vif_chanctx = mt76_unassign_vif_chanctx,
 	.switch_vif_chanctx = mt76_switch_vif_chanctx,
