@@ -9171,6 +9171,7 @@ int mt7996_mcu_get_chan_mib_info(struct mt7996_phy *phy, bool chan_switch)
 	struct mt7996_dev *dev = phy->dev;
 	struct mt7996_mcu_mib *res;
 	struct sk_buff *skb;
+	u64 tx_time;
 	int i, ret;
 
 	for (i = 0; i < IDX_NUM; i++) {
@@ -9194,25 +9195,28 @@ int mt7996_mcu_get_chan_mib_info(struct mt7996_phy *phy, bool chan_switch)
 
 	res = (struct mt7996_mcu_mib *)(skb->data);
 
+#define __res_u64(s) le64_to_cpu(res[s].data)
+	tx_time = __res_u64(IDX_TX_TIME);
 	if (chan_switch)
 		goto out;
 
-#define __res_u64(s) le64_to_cpu(res[s].data)
-	state->cc_tx += __res_u64(IDX_TX_TIME) - state_ts->cc_tx;
+	tx_time = state_ts->cc_tx + max_t(s32, tx_time - state_ts->cc_tx, 0);
+
+	state->cc_tx += tx_time - state_ts->cc_tx;
 	state->cc_bss_rx += __res_u64(IDX_RX_TIME) - state_ts->cc_bss_rx;
 	state->cc_rx += __res_u64(IDX_RX_TIME) +
 			__res_u64(IDX_OBSS_AIRTIME) -
 			state_ts->cc_rx;
-	state->cc_busy += __res_u64(IDX_TX_TIME) +
+	state->cc_busy += tx_time +
 			  __res_u64(IDX_RX_TIME) +
 			  __res_u64(IDX_OBSS_AIRTIME) +
 			  __res_u64(IDX_NON_WIFI_TIME) -
 			  state_ts->cc_busy;
 out:
-	state_ts->cc_tx = __res_u64(IDX_TX_TIME);
+	state_ts->cc_tx = tx_time;
 	state_ts->cc_bss_rx = __res_u64(IDX_RX_TIME);
 	state_ts->cc_rx = __res_u64(IDX_RX_TIME) + __res_u64(IDX_OBSS_AIRTIME);
-	state_ts->cc_busy = __res_u64(IDX_TX_TIME) +
+	state_ts->cc_busy = tx_time +
 			    __res_u64(IDX_RX_TIME) +
 			    __res_u64(IDX_OBSS_AIRTIME) +
 			    __res_u64(IDX_NON_WIFI_TIME);
