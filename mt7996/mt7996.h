@@ -157,6 +157,7 @@ struct mt7996_vif;
 struct mt7996_sta;
 struct mt7996_dfs_pulse;
 struct mt7996_dfs_pattern;
+struct mt7996_mcu_epcs_sta;
 
 enum mt7996_ram_type {
 	MT7996_RAM_TYPE_WM,
@@ -1078,6 +1079,8 @@ int mt7996_mcu_set_scs(struct mt7996_dev *dev,
 		       const struct mt7996_scs_stream *stream, bool del);
 int mt7996_mcu_set_epcs(struct mt7996_dev *dev, u16 wcid, u8 slot,
 			bool enable, const struct mt7996_epcs_set *set);
+int mt7996_mcu_get_epcs(struct mt7996_dev *dev, u16 wcid,
+			struct mt7996_mcu_epcs_sta *sta);
 int mt7996_mcu_set_eeprom(struct mt7996_dev *dev);
 int mt7996_mcu_get_eeprom(struct mt7996_dev *dev, u32 offset, u8 *buf, u32 buf_len,
 			  enum mt7996_eeprom_mode mode);

@@ -9731,8 +9731,10 @@ int mt7996_mcu_twt_agrt_update(struct mt7996_dev *dev,
 				 &req, sizeof(req), true);
 }
 
-int mt7996_mcu_set_epcs(struct mt7996_dev *dev, u16 wcid, u8 slot,
-			bool enable, const struct mt7996_epcs_set *set)
+static int
+mt7996_mcu_epcs_ctrl(struct mt7996_dev *dev, u32 cmd, u16 wcid, u8 slot,
+		     bool enable, const struct mt7996_epcs_set *set,
+		     struct mt7996_mcu_epcs_sta *sta)
 {
 	struct {
 		u8 __rsv[4];
@@ -9749,11 +9751,10 @@ int mt7996_mcu_set_epcs(struct mt7996_dev *dev, u16 wcid, u8 slot,
 	} __packed req = {
 		.tag = cpu_to_le16(UNI_CMD_EPCS_CTRL),
 		.len = cpu_to_le16(sizeof(req) - 4),
-		.cmd = cpu_to_le32(UNI_EPCS_CTRL_ENABLE),
+		.cmd = cpu_to_le32(cmd),
 		.wcid = cpu_to_le16(wcid),
 		.slot = cpu_to_le16(slot),
 		.enable = enable,
-		.set = *set,
 	};
 	struct {
 		u8 __rsv[4];
@@ -9761,11 +9762,17 @@ int mt7996_mcu_set_epcs(struct mt7996_dev *dev, u16 wcid, u8 slot,
 		__le16 tag;
 		__le16 len;
 		__le32 cmd;
-		__le32 status;
+		union {
+			__le32 status;
+			struct mt7996_mcu_epcs_sta sta;
+		};
 	} __packed *res;
 	struct sk_buff *skb;
 	u32 status;
 	int ret;
+
+	if (set)
+		req.set = *set;
 
 	/* the firmware answers with its EPCS event before the result event */
 	ret = mt76_mcu_send_and_get_msg(&dev->mt76, MCU_WM_UNI_CMD(EPCS),
@@ -9776,8 +9783,13 @@ int mt7996_mcu_set_epcs(struct mt7996_dev *dev, u16 wcid, u8 slot,
 	res = (void *)skb->data;
 	if (skb->len < sizeof(*res) ||
 	    le16_to_cpu(res->tag) != UNI_CMD_EPCS_CTRL ||
-	    le32_to_cpu(res->cmd) != UNI_EPCS_CTRL_ENABLE) {
+	    le32_to_cpu(res->cmd) != cmd) {
 		ret = -EINVAL;
+		goto out;
+	}
+
+	if (sta) {
+		*sta = res->sta;
 		goto out;
 	}
 
@@ -9793,6 +9805,20 @@ out:
 	dev_kfree_skb(skb);
 
 	return ret;
+}
+
+int mt7996_mcu_set_epcs(struct mt7996_dev *dev, u16 wcid, u8 slot,
+			bool enable, const struct mt7996_epcs_set *set)
+{
+	return mt7996_mcu_epcs_ctrl(dev, UNI_EPCS_CTRL_ENABLE, wcid, slot,
+				    enable, set, NULL);
+}
+
+int mt7996_mcu_get_epcs(struct mt7996_dev *dev, u16 wcid,
+			struct mt7996_mcu_epcs_sta *sta)
+{
+	return mt7996_mcu_epcs_ctrl(dev, UNI_EPCS_CTRL_GET_STA, wcid, 0,
+				    false, NULL, sta);
 }
 
 int mt7996_mcu_set_bssid_mapping_addr(struct mt76_dev *dev, u8 band_idx)

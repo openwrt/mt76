@@ -1406,22 +1406,12 @@ void mt7996_sta_add_debugfs(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 	debugfs_create_file("hw-queues", 0400, dir, sta, &mt7996_queues_fops);
 }
 
-static ssize_t mt7996_link_sta_fixed_rate_set(struct file *file,
-					      const char __user *user_buf,
-					      size_t count, loff_t *ppos)
+static struct mt7996_phy *
+mt7996_link_sta_phy(struct ieee80211_link_sta *link_sta)
 {
-#define SHORT_PREAMBLE 0
-#define LONG_PREAMBLE 1
-	struct ieee80211_link_sta *link_sta = file->private_data;
 	struct mt7996_sta *msta = (struct mt7996_sta *)link_sta->sta->drv_priv;
-	struct mt7996_sta_link *msta_link;
 	struct mt7996_phy *link_phy = NULL;
 	struct mt76_vif_link *mlink;
-	struct ra_rate phy = {};
-	struct mt7996_dev *dev;
-	char buf[100];
-	int ret;
-	u16 gi, ltf;
 
 	rcu_read_lock();
 	mlink = rcu_dereference(msta->vif->mt76.link[link_sta->link_id]);
@@ -1430,6 +1420,25 @@ static ssize_t mt7996_link_sta_fixed_rate_set(struct file *file,
 							    struct mt7996_vif_link,
 							    mt76));
 	rcu_read_unlock();
+
+	return link_phy;
+}
+
+static ssize_t mt7996_link_sta_fixed_rate_set(struct file *file,
+					      const char __user *user_buf,
+					      size_t count, loff_t *ppos)
+{
+#define SHORT_PREAMBLE 0
+#define LONG_PREAMBLE 1
+	struct ieee80211_link_sta *link_sta = file->private_data;
+	struct mt7996_sta *msta = (struct mt7996_sta *)link_sta->sta->drv_priv;
+	struct mt7996_phy *link_phy = mt7996_link_sta_phy(link_sta);
+	struct mt7996_sta_link *msta_link;
+	struct ra_rate phy = {};
+	struct mt7996_dev *dev;
+	char buf[100];
+	int ret;
+	u16 gi, ltf;
 
 	if (!link_phy)
 		return -EINVAL;
@@ -1495,11 +1504,75 @@ static const struct file_operations fops_fixed_rate = {
 	.llseek = default_llseek,
 };
 
+static int mt7996_link_sta_epcs_show(struct seq_file *s, void *data)
+{
+	static const char * const ac_name[] = { "BK", "BE", "VI", "VO" };
+	struct ieee80211_link_sta *link_sta = s->private;
+	struct mt7996_sta *msta = (struct mt7996_sta *)link_sta->sta->drv_priv;
+	struct mt7996_phy *link_phy = mt7996_link_sta_phy(link_sta);
+	struct mt7996_sta_link *msta_link;
+	struct mt7996_mcu_epcs_sta res;
+	struct mt7996_dev *dev;
+	bool epcs;
+	u16 wcid;
+	u8 slot;
+	int i, ret;
+
+	if (!link_phy)
+		return -EINVAL;
+
+	dev = link_phy->dev;
+	mutex_lock(&dev->mt76.mutex);
+
+	msta_link = mt7996_sta_link_protected(dev, msta, link_sta->link_id);
+	if (!msta_link) {
+		mutex_unlock(&dev->mt76.mutex);
+		return -EINVAL;
+	}
+
+	wcid = msta_link->wcid.idx;
+	epcs = msta_link->epcs;
+	slot = msta_link->epcs_slot;
+	ret = mt7996_mcu_get_epcs(dev, wcid, &res);
+
+	mutex_unlock(&dev->mt76.mutex);
+
+	if (ret)
+		return ret;
+
+	seq_printf(s, "wcid: %u\n", wcid);
+	if (epcs)
+		seq_printf(s, "driver slot: %u\n", slot);
+	else
+		seq_puts(s, "driver slot: none\n");
+
+	if (le16_to_cpu(res.slot) < MT7996_EPCS_SLOTS)
+		seq_printf(s, "firmware slot: %u\n", le16_to_cpu(res.slot));
+	else
+		seq_puts(s, "firmware slot: none\n");
+
+	seq_printf(s, "priority: %u\n", res.enable);
+	seq_puts(s, "ac aifsn ecwmin ecwmax txop\n");
+	for (i = 0; i < ARRAY_SIZE(res.set.ac); i++) {
+		struct mt7996_epcs_ac *e = &res.set.ac[i];
+
+		seq_printf(s, "%s %u %u %u %u\n", ac_name[i], e->aifsn,
+			   e->ecw_min, e->ecw_max, le16_to_cpu(e->txop));
+	}
+
+	return 0;
+}
+
+DEFINE_SHOW_ATTRIBUTE(mt7996_link_sta_epcs);
+
 void mt7996_link_sta_add_debugfs(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 				 struct ieee80211_link_sta *link_sta,
 				 struct dentry *dir)
 {
 	debugfs_create_file("fixed_rate", 0600, dir, link_sta, &fops_fixed_rate);
+	if (mt7996_has_epcs(mt7996_hw_dev(hw)))
+		debugfs_create_file("epcs", 0400, dir, link_sta,
+				    &mt7996_link_sta_epcs_fops);
 }
 
 #endif
