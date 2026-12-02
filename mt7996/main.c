@@ -3944,19 +3944,27 @@ void mt7996_get_et_stats(struct ieee80211_hw *hw,
 static void
 mt7996_twt_teardown_request(struct ieee80211_hw *hw,
 			    struct ieee80211_sta *sta,
-			    u8 flowid)
+			    u8 flow)
 {
 	struct mt7996_sta *msta = (struct mt7996_sta *)sta->drv_priv;
 	struct mt7996_sta_link *msta_link = &msta->deflink;
+	u8 mask = mt76_connac_twt_teardown_mask(flow);
 	struct mt7996_dev *dev = mt7996_hw_dev(hw);
 	struct mt7996_vif_link *link;
 	struct ieee80211_vif *vif;
+	int i;
 
 	vif = container_of((void *)msta->vif, struct ieee80211_vif, drv_priv);
 	mutex_lock(&dev->mt76.mutex);
 	link = mt7996_vif_link(dev, vif, msta_link->wcid.link_id);
-	if (link && mt7996_vif_link_phy(link))
-		mt7996_mac_twt_teardown_flow(dev, link, msta_link, flowid);
+	if (!link || !mt7996_vif_link_phy(link))
+		goto out;
+
+	for (i = 0; i < ARRAY_SIZE(msta_link->twt.flow); i++) {
+		if (mask & BIT(i))
+			mt7996_mac_twt_teardown_flow(dev, link, msta_link, i);
+	}
+out:
 	mutex_unlock(&dev->mt76.mutex);
 }
 
