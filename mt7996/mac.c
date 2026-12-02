@@ -2661,9 +2661,11 @@ mt7996_mac_reset_sta_iter(void *data, struct ieee80211_sta *sta)
 			msta_link->sta_rec_active = false;
 			msta_link->sta_rec_reserved = false;
 			msta_link->bf_active = false;
+			msta_link->epcs = false;
 		}
 		mt7996_mac_sta_remove_link(dev, sta, i, true);
 	}
+	msta->epcs_resync = false;
 
 	/* mac80211 programs the streams again after the restart */
 	mt7996_sta_scs_free(dev, msta);
@@ -2834,6 +2836,7 @@ mt7996_mac_full_reset(struct mt7996_dev *dev)
 	}
 	dev->twt.table_mask = 0;
 	dev->twt.n_agrt = 0;
+	memset(dev->epcs_slot, 0, sizeof(dev->epcs_slot));
 
 	spin_lock_bh(&dev->wed_rro.lock);
 	list_splice_init(&dev->wed_rro.poll_list, &list);

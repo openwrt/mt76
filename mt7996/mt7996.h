@@ -274,8 +274,32 @@ struct mt7996_sta_link {
 		struct mt7996_twt_flow flow[MT7996_MAX_STA_TWT_AGRT];
 	} twt;
 
+	bool epcs;
+	u8 epcs_slot;
+
 	struct rcu_head rcu_head;
 };
+
+#define MT7996_EPCS_SLOTS	16
+
+struct mt7996_epcs_ac {
+	__le16 txop;
+	u8 ecw_min;
+	u8 ecw_max;
+	u8 aifsn;
+	u8 __rsv[3];
+	u8 mu_ecw_min;
+	u8 mu_ecw_max;
+	u8 mu_aifsn;
+	u8 mu_timer;
+} __packed;
+
+/* firmware layout of an EPCS slot, indexed by LMAC AC */
+struct mt7996_epcs_set {
+	struct mt7996_epcs_ac ac[IEEE80211_NUM_ACS];
+	__le16 flags;
+	u8 __rsv[2];
+} __packed;
 
 struct mt7996_sta_ba {
 	u16 ssn;
@@ -355,6 +379,11 @@ struct mt7996_sta {
 	struct list_head scs_list;
 
 	struct ieee80211_neg_ttlm neg_ttlm;
+
+	/* the firmware clears the EPCS priority of the whole MLD at a link
+	 * disable, so a remaining link enables it again after the link change
+	 */
+	bool epcs_resync;
 
 	struct mt7996_vif *vif;
 };
@@ -714,6 +743,12 @@ struct mt7996_dev {
 	/* the firmware keys an SCS record by its SCSID alone */
 	u64 scs_id_mask;
 
+	/* the firmware holds one EPCS slot table for all bands */
+	struct {
+		struct mt7996_epcs_set set;
+		u16 refs;
+	} epcs_slot[MT7996_EPCS_SLOTS];
+
 	spinlock_t reg_lock;
 
 	u8 wtbl_size_group;
@@ -1041,6 +1076,8 @@ int mt7996_mcu_set_fixed_field(struct mt7996_dev *dev, struct mt7996_sta *msta,
 int mt7996_mcu_set_scs(struct mt7996_dev *dev,
 		       struct mt7996_sta_link *msta_link,
 		       const struct mt7996_scs_stream *stream, bool del);
+int mt7996_mcu_set_epcs(struct mt7996_dev *dev, u16 wcid, u8 slot,
+			bool enable, const struct mt7996_epcs_set *set);
 int mt7996_mcu_set_eeprom(struct mt7996_dev *dev);
 int mt7996_mcu_get_eeprom(struct mt7996_dev *dev, u32 offset, u8 *buf, u32 buf_len,
 			  enum mt7996_eeprom_mode mode);
@@ -1197,6 +1234,11 @@ static inline bool mt7996_has_wa(struct mt7996_dev *dev)
 static inline bool mt7996_has_ext_eeprom(struct mt7996_dev *dev)
 {
 	return !is_mt7996(&dev->mt76);
+}
+
+static inline bool mt7996_has_epcs(struct mt7996_dev *dev)
+{
+	return is_mt7996(&dev->mt76) || is_mt7992(&dev->mt76);
 }
 
 static inline bool mt7996_has_sta_prof_cntdwn(struct mt7996_dev *dev)

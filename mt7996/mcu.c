@@ -2250,7 +2250,9 @@ void mt7996_mcu_rx_event(struct mt7996_dev *dev, struct sk_buff *skb)
 		return;
 	}
 
-	if (rxd->option & MCU_UNI_CMD_UNSOLICITED_EVENT) {
+	/* the answer to an EPCS command carries the unsolicited mark */
+	if ((rxd->option & MCU_UNI_CMD_UNSOLICITED_EVENT) &&
+	    !(rxd->eid == MCU_UNI_EVENT_EPCS && rxd->seq)) {
 		mt7996_mcu_uni_rx_unsolicited_event(dev, skb);
 		return;
 	}
@@ -9727,6 +9729,70 @@ int mt7996_mcu_twt_agrt_update(struct mt7996_dev *dev,
 
 	return mt76_mcu_send_msg(&dev->mt76, MCU_WM_UNI_CMD(TWT),
 				 &req, sizeof(req), true);
+}
+
+int mt7996_mcu_set_epcs(struct mt7996_dev *dev, u16 wcid, u8 slot,
+			bool enable, const struct mt7996_epcs_set *set)
+{
+	struct {
+		u8 __rsv[4];
+
+		__le16 tag;
+		__le16 len;
+		__le32 cmd;
+
+		__le16 wcid;
+		__le16 slot;
+		u8 enable;
+		u8 __rsv2[3];
+		struct mt7996_epcs_set set;
+	} __packed req = {
+		.tag = cpu_to_le16(UNI_CMD_EPCS_CTRL),
+		.len = cpu_to_le16(sizeof(req) - 4),
+		.cmd = cpu_to_le32(UNI_EPCS_CTRL_ENABLE),
+		.wcid = cpu_to_le16(wcid),
+		.slot = cpu_to_le16(slot),
+		.enable = enable,
+		.set = *set,
+	};
+	struct {
+		u8 __rsv[4];
+
+		__le16 tag;
+		__le16 len;
+		__le32 cmd;
+		__le32 status;
+	} __packed *res;
+	struct sk_buff *skb;
+	u32 status;
+	int ret;
+
+	/* the firmware answers with its EPCS event before the result event */
+	ret = mt76_mcu_send_and_get_msg(&dev->mt76, MCU_WM_UNI_CMD(EPCS),
+					&req, sizeof(req), true, &skb);
+	if (ret)
+		return ret;
+
+	res = (void *)skb->data;
+	if (skb->len < sizeof(*res) ||
+	    le16_to_cpu(res->tag) != UNI_CMD_EPCS_CTRL ||
+	    le32_to_cpu(res->cmd) != UNI_EPCS_CTRL_ENABLE) {
+		ret = -EINVAL;
+		goto out;
+	}
+
+	status = le32_to_cpu(res->status);
+	if (status) {
+		dev_warn_ratelimited(dev->mt76.dev,
+				     "EPCS setting of wcid %u failed: firmware status 0x%x\n",
+				     wcid, status);
+		ret = -EREMOTEIO;
+	}
+
+out:
+	dev_kfree_skb(skb);
+
+	return ret;
 }
 
 int mt7996_mcu_set_bssid_mapping_addr(struct mt76_dev *dev, u8 band_idx)

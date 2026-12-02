@@ -1113,6 +1113,13 @@ static int mt7996_config(struct ieee80211_hw *hw, int radio_idx, u32 changed)
 	return 0;
 }
 
+static const u8 mq_to_aci[] = {
+	[IEEE80211_AC_VO] = 3,
+	[IEEE80211_AC_VI] = 2,
+	[IEEE80211_AC_BE] = 0,
+	[IEEE80211_AC_BK] = 1,
+};
+
 static int
 mt7996_conf_tx(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 	       unsigned int link_id, u16 queue,
@@ -1120,12 +1127,6 @@ mt7996_conf_tx(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 {
 	struct mt7996_vif *mvif = (struct mt7996_vif *)vif->drv_priv;
 	struct mt7996_vif_link_info *link_info = &mvif->link_info[link_id];
-	static const u8 mq_to_aci[] = {
-		[IEEE80211_AC_VO] = 3,
-		[IEEE80211_AC_VI] = 2,
-		[IEEE80211_AC_BE] = 0,
-		[IEEE80211_AC_BK] = 1,
-	};
 
 	/* firmware uses access class index */
 	link_info->queue_params[mq_to_aci[queue]] = *params;
@@ -1759,6 +1760,157 @@ mt7996_mac_sta_init_link(struct mt7996_dev *dev,
 	return 0;
 }
 
+#define MT7996_EPCS_AIFSN_MIN	2
+
+static void
+mt7996_epcs_set_fill(struct ieee80211_vif *vif, unsigned int link_id,
+		     const struct ieee80211_sta_epcs *epcs,
+		     struct mt7996_epcs_set *set)
+{
+	struct mt7996_vif *mvif = (struct mt7996_vif *)vif->drv_priv;
+	struct mt7996_vif_link_info *link_info = &mvif->link_info[link_id];
+	int ac;
+
+	memset(set, 0, sizeof(*set));
+	set->flags = cpu_to_le16(EPCS_SET_FLAG_VALID);
+
+	for (ac = 0; ac < IEEE80211_NUM_ACS; ac++) {
+		const struct ieee80211_tx_queue_params *own, *p;
+		struct mt7996_epcs_ac *e;
+		u8 aifs;
+
+		own = &link_info->queue_params[mq_to_aci[ac]];
+		p = epcs->edca_valid ? &epcs->edca[ac] : own;
+
+		/* the slot also paces the AP: where the station set carries the
+		 * lowest AIFSN of a record, take the AP's own value if it is lower
+		 */
+		aifs = p->aifs;
+		if (aifs == MT7996_EPCS_AIFSN_MIN)
+			aifs = min(aifs, own->aifs);
+
+		e = &set->ac[mt76_connac_lmac_mapping(ac)];
+		e->txop = cpu_to_le16(p->txop);
+		e->ecw_min = fls(p->cw_min);
+		e->ecw_max = fls(p->cw_max);
+		e->aifsn = aifs;
+	}
+}
+
+static int
+mt7996_epcs_slot_get(struct mt7996_dev *dev, const struct mt7996_epcs_set *set)
+{
+	int i, slot = -ENOSPC;
+
+	for (i = 0; i < ARRAY_SIZE(dev->epcs_slot); i++) {
+		if (!dev->epcs_slot[i].refs) {
+			if (slot < 0)
+				slot = i;
+			continue;
+		}
+
+		if (!memcmp(&dev->epcs_slot[i].set, set, sizeof(*set))) {
+			dev->epcs_slot[i].refs++;
+			return i;
+		}
+	}
+
+	if (slot >= 0) {
+		dev->epcs_slot[slot].set = *set;
+		dev->epcs_slot[slot].refs = 1;
+	}
+
+	return slot;
+}
+
+static void mt7996_epcs_slot_put(struct mt7996_dev *dev, u8 slot)
+{
+	dev->epcs_slot[slot].refs--;
+}
+
+static struct mt7996_sta_link *
+mt7996_sta_epcs_link(struct mt7996_dev *dev, struct mt7996_sta *msta)
+{
+	unsigned int link_id;
+
+	for (link_id = 0; link_id < IEEE80211_MLD_MAX_NUM_LINKS; link_id++) {
+		struct mt7996_sta_link *msta_link;
+
+		msta_link = mt7996_sta_link_protected(dev, msta, link_id);
+		if (msta_link && msta_link->epcs)
+			return msta_link;
+	}
+
+	return NULL;
+}
+
+static int
+mt7996_sta_epcs_enable(struct mt7996_dev *dev, struct ieee80211_vif *vif,
+		       struct mt7996_sta_link *msta_link, unsigned int link_id,
+		       const struct ieee80211_sta_epcs *epcs)
+{
+	struct mt7996_epcs_set set;
+	int slot, ret;
+
+	mt7996_epcs_set_fill(vif, link_id, epcs, &set);
+	slot = mt7996_epcs_slot_get(dev, &set);
+	if (slot < 0)
+		return slot;
+
+	ret = mt7996_mcu_set_epcs(dev, msta_link->wcid.idx, slot, true, &set);
+	if (ret) {
+		mt7996_epcs_slot_put(dev, slot);
+		return ret;
+	}
+
+	if (msta_link->epcs)
+		mt7996_epcs_slot_put(dev, msta_link->epcs_slot);
+
+	msta_link->epcs = true;
+	msta_link->epcs_slot = slot;
+
+	return 0;
+}
+
+static int
+mt7996_sta_epcs_disable(struct mt7996_dev *dev, struct mt7996_sta *msta,
+			struct mt7996_sta_link *msta_link)
+{
+	u8 slot = msta_link->epcs_slot;
+	int ret;
+
+	if (!msta_link->epcs)
+		return 0;
+
+	/* a disable writes the slot it names, so it carries the slot's set */
+	ret = mt7996_mcu_set_epcs(dev, msta_link->wcid.idx, slot, false,
+				  &dev->epcs_slot[slot].set);
+	mt7996_epcs_slot_put(dev, slot);
+	msta_link->epcs = false;
+	msta->epcs_resync = !!mt7996_sta_epcs_link(dev, msta);
+
+	return ret;
+}
+
+static void
+mt7996_sta_epcs_sync(struct mt7996_dev *dev, struct mt7996_sta *msta)
+{
+	struct mt7996_sta_link *msta_link;
+	u8 slot;
+
+	if (!msta->epcs_resync)
+		return;
+
+	msta->epcs_resync = false;
+	msta_link = mt7996_sta_epcs_link(dev, msta);
+	if (!msta_link)
+		return;
+
+	slot = msta_link->epcs_slot;
+	mt7996_mcu_set_epcs(dev, msta_link->wcid.idx, slot, true,
+			    &dev->epcs_slot[slot].set);
+}
+
 void mt7996_mac_sta_remove_link(struct mt7996_dev *dev,
 				struct ieee80211_sta *sta,
 				unsigned int link_id, bool flush)
@@ -1769,6 +1921,12 @@ void mt7996_mac_sta_remove_link(struct mt7996_dev *dev,
 	msta_link = mt76_dereference(msta->link[link_id], &dev->mt76);
 	if (!msta_link)
 		return;
+
+	/* mac80211 disables EPCS first, and the firmware keeps the priority
+	 * of a wcid that leaves with it
+	 */
+	if (WARN_ON_ONCE(msta_link->epcs))
+		mt7996_sta_epcs_disable(dev, msta, msta_link);
 
 	if (flush) {
 		rcu_assign_pointer(msta->link[link_id], NULL);
@@ -2765,6 +2923,7 @@ mt7996_mac_sta_change_links(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 
 out:
 	mt7996_sta_scs_sync(dev, sta);
+	mt7996_sta_epcs_sync(dev, (struct mt7996_sta *)sta->drv_priv);
 	mutex_unlock(&dev->mt76.mutex);
 
 	return ret;
@@ -4440,6 +4599,34 @@ out:
 	return ret;
 }
 
+static int
+mt7996_sta_set_epcs(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
+		    struct ieee80211_link_sta *link_sta,
+		    const struct ieee80211_sta_epcs *epcs)
+{
+	struct mt7996_sta *msta = (struct mt7996_sta *)link_sta->sta->drv_priv;
+	struct mt7996_dev *dev = mt7996_hw_dev(hw);
+	struct mt7996_sta_link *msta_link;
+	int ret = -ENOLINK;
+
+	mutex_lock(&dev->mt76.mutex);
+
+	msta_link = mt7996_sta_link_protected(dev, msta, link_sta->link_id);
+	if (!msta_link)
+		goto out;
+
+	if (epcs)
+		ret = mt7996_sta_epcs_enable(dev, vif, msta_link,
+					     link_sta->link_id, epcs);
+	else
+		ret = mt7996_sta_epcs_disable(dev, msta, msta_link);
+
+out:
+	mutex_unlock(&dev->mt76.mutex);
+
+	return ret;
+}
+
 const struct ieee80211_ops mt7996_ops = {
 	.add_chanctx = mt76_add_chanctx,
 	.remove_chanctx = mt76_remove_chanctx,
@@ -4510,4 +4697,5 @@ const struct ieee80211_ops mt7996_ops = {
 	.adv_ttlm_request = mt7996_adv_ttlm_request,
 	.adv_ttlm_cancel = mt7996_adv_ttlm_cancel,
 	.set_sta_ttlm = mt7996_set_sta_ttlm,
+	.sta_set_epcs = mt7996_sta_set_epcs,
 };
