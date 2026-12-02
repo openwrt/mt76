@@ -1826,13 +1826,18 @@ void mt7915_get_et_stats(struct ieee80211_hw *hw,
 static void
 mt7915_twt_teardown_request(struct ieee80211_hw *hw,
 			    struct ieee80211_sta *sta,
-			    u8 flowid)
+			    u8 flow)
 {
 	struct mt7915_sta *msta = (struct mt7915_sta *)sta->drv_priv;
+	u8 mask = mt76_connac_twt_teardown_mask(flow);
 	struct mt7915_dev *dev = mt7915_hw_dev(hw);
+	int i;
 
 	mutex_lock(&dev->mt76.mutex);
-	mt7915_mac_twt_teardown_flow(dev, msta, flowid);
+	for (i = 0; i < ARRAY_SIZE(msta->twt.flow); i++) {
+		if (mask & BIT(i))
+			mt7915_mac_twt_teardown_flow(dev, msta, i);
+	}
 	mutex_unlock(&dev->mt76.mutex);
 }
 
