@@ -48,6 +48,11 @@ enum rx_pkt_type {
 #define MT_TXD_LEN_MSDU_LAST		BIT(14)
 #define MT_TXD_LEN_AMSDU_LAST		BIT(15)
 
+/* TWT Flow field of a TWT Teardown frame */
+#define MT_TWT_FLOW_ID			GENMASK(2, 0)
+#define MT_TWT_FLOW_NEG_TYPE_BCAST	BIT(6)
+#define MT_TWT_FLOW_TEARDOWN_ALL	BIT(7)
+
 /* PCIE part */
 #define PCIE_AER_UNC_STATUS_OFFSET  0x204
 #define PCIE_AER_UNC_MASK_OFFSET    0x208
@@ -423,6 +428,17 @@ static inline u8 mt76_connac_lmac_mapping(u8 ac)
 {
 	/* LMAC uses the reverse order of mac80211 AC indexes */
 	return 3 - ac;
+}
+
+static inline u8 mt76_connac_twt_teardown_mask(u8 flow)
+{
+	if (flow & MT_TWT_FLOW_TEARDOWN_ALL)
+		return GENMASK(7, 0);
+
+	if (flow & MT_TWT_FLOW_NEG_TYPE_BCAST)
+		return 0;
+
+	return BIT(FIELD_GET(MT_TWT_FLOW_ID, flow));
 }
 
 /* A station references one of the global DWRR quantum levels per AC. The
