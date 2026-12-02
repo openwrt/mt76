@@ -1408,6 +1408,15 @@ enum {
 
 enum {
 	UNI_EPCS_CTRL_ENABLE = 1,
+	UNI_EPCS_CTRL_GET_STA = 5,
 };
+
+struct mt7996_mcu_epcs_sta {
+	__le16 wcid;
+	__le16 slot;
+	u8 enable;
+	u8 __rsv[3];
+	struct mt7996_epcs_set set;
+} __packed;
 
 #endif
