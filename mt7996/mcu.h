@@ -1400,4 +1400,14 @@ struct fixed_rate_table_ctrl {
 	u8 _rsv2;
 } __packed;
 
+#define EPCS_SET_FLAG_VALID	BIT(0)
+
+enum {
+	UNI_CMD_EPCS_CTRL = 1,
+};
+
+enum {
+	UNI_EPCS_CTRL_ENABLE = 1,
+};
+
 #endif
