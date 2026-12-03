@@ -3813,7 +3813,7 @@ static int mt7996_sta_set_scs(struct ieee80211_hw *hw,
 			      struct ieee80211_vif *vif,
 			      struct ieee80211_sta *sta,
 			      struct cfg80211_scs_desc * const *desc,
-			      struct cfg80211_scs_result *res, u8 n_desc)
+			      u16 *status, u8 n_desc)
 {
 	struct mt7996_dev *dev = mt7996_hw_dev(hw);
 	u8 i;
@@ -3821,7 +3821,7 @@ static int mt7996_sta_set_scs(struct ieee80211_hw *hw,
 	mutex_lock(&dev->mt76.mutex);
 
 	for (i = 0; i < n_desc; i++)
-		res[i].status = mt7996_sta_scs_update(dev, sta, desc[i]);
+		status[i] = mt7996_sta_scs_update(dev, sta, desc[i]);
 
 	mutex_unlock(&dev->mt76.mutex);
 
@@ -4197,32 +4197,43 @@ mt7996_sta_wed(struct mt7996_dev *dev, struct mt7996_sta_link *msta_link)
 	return &dev->mt76.mmio.wed;
 }
 
-/* The forward path fills the entries with the index of the default link */
-static struct mtk_wed_device *
-mt7996_sta_flow_wed(struct mt7996_dev *dev, struct ieee80211_sta *sta,
-		    u16 *wcid_idx)
+struct mt7996_flow_wcid {
+	struct mtk_wed_device *wed;
+	u16 idx;
+};
+
+/*
+ * The forward path fills the entries with the index of the default link at
+ * that time, so look at every link of the station.
+ */
+static int
+mt7996_sta_flow_wcids(struct mt7996_dev *dev, struct ieee80211_sta *sta,
+		      struct mt7996_flow_wcid *wcid)
 {
 	struct mt7996_sta *msta = (struct mt7996_sta *)sta->drv_priv;
-	struct mt7996_sta_link *msta_link;
-	struct mtk_wed_device *wed;
+	int i, n = 0;
 
-	msta_link = mt7996_sta_link_protected(dev, msta, msta->deflink_id);
-	if (!msta_link)
-		return NULL;
+	rcu_read_lock();
+	for (i = 0; i < ARRAY_SIZE(msta->link); i++) {
+		struct mt7996_sta_link *msta_link;
+		struct mtk_wed_device *wed;
 
-	wed = mt7996_sta_wed(dev, msta_link);
-	if (!mtk_wed_device_active(wed))
-		return NULL;
+		msta_link = mt7996_sta_link(msta, i);
+		if (!msta_link)
+			continue;
 
-	*wcid_idx = msta_link->wcid.idx;
+		wed = mt7996_sta_wed(dev, msta_link);
+		if (!mtk_wed_device_active(wed))
+			continue;
 
-	return wed;
+		wcid[n].wed = wed;
+		wcid[n].idx = msta_link->wcid.idx;
+		n++;
+	}
+	rcu_read_unlock();
+
+	return n;
 }
-
-struct mt7996_flow_match {
-	const struct cfg80211_flow_key *key;
-	u32 fields;
-};
 
 /*
  * The key describes the frames to the station, so an entry that carries the
@@ -4231,9 +4242,10 @@ struct mt7996_flow_match {
  * so the comparison skips the fields that the entry does not carry.
  */
 static bool
-mt7996_flow_match(const struct cfg80211_flow_info *info, bool rx, void *arg)
+mt7996_flow_match(const struct cfg80211_flow_info *info, bool rx,
+		  const void *arg)
 {
-	struct mt7996_flow_match *m = arg;
+	const struct ieee80211_flow_match *m = arg;
 	struct cfg80211_flow_info ref = {
 		.key = *m->key,
 		.present = m->fields,
@@ -4258,60 +4270,66 @@ mt7996_flow_match(const struct cfg80211_flow_info *info, bool rx, void *arg)
 static void
 mt7996_flow_offload_flush(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 			  struct ieee80211_sta *sta,
-			  const struct cfg80211_flow_key *key, u32 fields)
+			  const struct ieee80211_flow_match *match)
 {
-	struct mt7996_flow_match m = {
-		.key = key,
-		.fields = fields,
-	};
+	bool (*fn)(const struct cfg80211_flow_info *info, bool rx,
+		   const void *arg) = match ? mt7996_flow_match : NULL;
+	struct mt7996_flow_wcid wcid[IEEE80211_MLD_MAX_NUM_LINKS];
 	struct mt7996_dev *dev = mt7996_hw_dev(hw);
 	struct mtk_wed_device *rx_wed = &dev->mt76.mmio.wed;
-	struct mtk_wed_device *wed;
-	u16 wcid_idx;
+	int i, n;
 
-	wed = mt7996_sta_flow_wed(dev, sta, &wcid_idx);
-	if (!wed)
+	n = mt7996_sta_flow_wcids(dev, sta, wcid);
+	for (i = 0; i < n; i++) {
+		mtk_wed_device_flow_flush(wcid[i].wed, wcid[i].idx, fn, match);
+
+		/* uplink entries belong to the RX WED */
+		if (wcid[i].wed != rx_wed && mtk_wed_device_active(rx_wed))
+			mtk_wed_device_flow_flush(rx_wed, wcid[i].idx, fn,
+						  match);
+	}
+}
+
+static void
+mt7996_flow_stats_merge(struct mtk_wed_device *wed, u16 idx,
+			const struct ieee80211_flow_match *match,
+			struct ieee80211_flow_stats *stats, int *ret)
+{
+	unsigned long lastused;
+
+	if (mtk_wed_device_flow_stats(wed, idx, mt7996_flow_match, match,
+				      &lastused))
 		return;
 
-	mtk_wed_device_flow_flush(wed, wcid_idx, key ? mt7996_flow_match : NULL,
-				  &m);
+	if (*ret || time_after(lastused, stats->lastused))
+		stats->lastused = lastused;
 
-	/* uplink entries belong to the RX WED */
-	if (wed != rx_wed && mtk_wed_device_active(rx_wed))
-		mtk_wed_device_flow_flush(rx_wed, wcid_idx,
-					  key ? mt7996_flow_match : NULL, &m);
+	*ret = 0;
 }
 
 static int
-mt7996_flow_offload_idle(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
-			 struct ieee80211_sta *sta,
-			 const struct cfg80211_flow_key *key, u32 fields)
+mt7996_flow_offload_stats(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
+			  struct ieee80211_sta *sta,
+			  const struct ieee80211_flow_match *match,
+			  struct ieee80211_flow_stats *stats)
 {
-	struct mt7996_flow_match m = {
-		.key = key,
-		.fields = fields,
-	};
+	struct mt7996_flow_wcid wcid[IEEE80211_MLD_MAX_NUM_LINKS];
 	struct mt7996_dev *dev = mt7996_hw_dev(hw);
 	struct mtk_wed_device *rx_wed = &dev->mt76.mmio.wed;
-	struct mtk_wed_device *wed;
-	int idle, rx_idle;
-	u16 wcid_idx;
+	int i, n, ret = -ENOENT;
 
-	wed = mt7996_sta_flow_wed(dev, sta, &wcid_idx);
-	if (!wed)
-		return -ENOENT;
+	n = mt7996_sta_flow_wcids(dev, sta, wcid);
+	for (i = 0; i < n; i++) {
+		mt7996_flow_stats_merge(wcid[i].wed, wcid[i].idx, match, stats,
+					&ret);
 
-	idle = mtk_wed_device_flow_idle(wed, wcid_idx, mt7996_flow_match, &m);
-	if (wed == rx_wed || !mtk_wed_device_active(rx_wed))
-		return idle;
+		/* uplink entries belong to the RX WED */
+		if (wcid[i].wed != rx_wed && mtk_wed_device_active(rx_wed))
+			mt7996_flow_stats_merge(rx_wed, wcid[i].idx, match,
+						stats, &ret);
+	}
 
-	/* uplink entries belong to the RX WED */
-	rx_idle = mtk_wed_device_flow_idle(rx_wed, wcid_idx, mt7996_flow_match,
-					   &m);
-	if (idle < 0 || (rx_idle >= 0 && rx_idle < idle))
-		return rx_idle;
-
-	return idle;
+	return ret;
 }
 
 static int
@@ -4685,7 +4703,7 @@ const struct ieee80211_ops mt7996_ops = {
 	.set_radar_background = mt7996_set_radar_background,
 	.net_fill_forward_path = mt7996_net_fill_forward_path,
 	.flow_offload_flush = mt7996_flow_offload_flush,
-	.flow_offload_idle = mt7996_flow_offload_idle,
+	.flow_offload_stats = mt7996_flow_offload_stats,
 #if defined(CONFIG_NET_MEDIATEK_SOC_WED) || defined(CONFIG_MT7996_NPU)
 	.net_setup_tc = mt7996_net_setup_tc,
 #endif
