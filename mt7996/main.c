@@ -4714,6 +4714,10 @@ const struct ieee80211_ops mt7996_ops = {
 	.sta_set_airtime_weight = mt7996_sta_set_airtime_weight,
 	.add_twt_setup = mt7996_mac_add_twt_setup,
 	.twt_teardown_request = mt7996_twt_teardown_request,
+	.add_btwt = mt7996_mac_add_btwt,
+	.del_btwt = mt7996_mac_del_btwt,
+	.btwt_sta_add = mt7996_mac_btwt_sta_add,
+	.btwt_sta_remove = mt7996_mac_btwt_sta_remove,
 #ifdef CONFIG_MAC80211_DEBUGFS
 	.sta_add_debugfs = mt7996_sta_add_debugfs,
 	.link_sta_add_debugfs = mt7996_link_sta_add_debugfs,

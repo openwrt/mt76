@@ -2661,6 +2661,7 @@ mt7996_mac_reset_sta_iter(void *data, struct ieee80211_sta *sta)
 			msta_link->sta_rec_reserved = false;
 			msta_link->bf_active = false;
 			msta_link->epcs = false;
+			WRITE_ONCE(msta_link->twt.btwt_mask, 0);
 		}
 		mt7996_mac_sta_remove_link(dev, sta, i, true);
 	}
@@ -2835,6 +2836,7 @@ mt7996_mac_full_reset(struct mt7996_dev *dev)
 	}
 	dev->twt.table_mask = 0;
 	dev->twt.n_agrt = 0;
+	dev->twt.btwt_mask = 0;
 	memset(dev->epcs_slot, 0, sizeof(dev->epcs_slot));
 
 	spin_lock_bh(&dev->wed_rro.lock);
@@ -3798,4 +3800,231 @@ void mt7996_mac_twt_teardown_flow(struct mt7996_dev *dev,
 		   msta_link->twt.flowid_mask & ~BIT(flowid));
 	dev->twt.table_mask &= ~BIT(flow->table_id);
 	dev->twt.n_agrt--;
+}
+
+static struct mt7996_btwt *
+mt7996_mac_btwt_find(struct mt7996_dev *dev, struct mt7996_vif_link *link,
+		     u8 id)
+{
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(dev->twt.btwt); i++) {
+		struct mt7996_btwt *btwt = &dev->twt.btwt[i];
+
+		if ((dev->twt.btwt_mask & BIT(i)) && btwt->link == link &&
+		    btwt->id == id)
+			return btwt;
+	}
+
+	return NULL;
+}
+
+/* the service period of @start's series that comes next at @now */
+static u64
+mt7996_mac_btwt_start(u64 start, u64 now, u64 interval)
+{
+	u64 rem;
+
+	if (start > now) {
+		div64_u64_rem(start - now, interval, &rem);
+		return now + rem;
+	}
+
+	div64_u64_rem(now - start, interval, &rem);
+
+	return rem ? now + interval - rem : now;
+}
+
+int mt7996_mac_add_btwt(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
+			struct ieee80211_bss_conf *link_conf,
+			struct ieee80211_btwt_sched *sched)
+{
+	struct cfg80211_broadcast_twt_settings *params = &sched->params;
+	struct mt7996_dev *dev = mt7996_hw_dev(hw);
+	struct mt7996_vif_link *link;
+	struct mt7996_btwt *btwt;
+	struct mt7996_phy *phy;
+	u64 interval, now;
+	int i, idx, ret;
+
+	mutex_lock(&dev->mt76.mutex);
+
+	link = mt7996_vif_conf_link(dev, vif, link_conf);
+	phy = link ? mt7996_vif_link_phy(link) : NULL;
+	if (!phy) {
+		ret = -ENOLINK;
+		goto out;
+	}
+
+	/* the firmware finds the schedule of a Beacon frame by its band and
+	 * its Broadcast TWT ID
+	 */
+	for (i = 0; i < ARRAY_SIZE(dev->twt.btwt); i++) {
+		btwt = &dev->twt.btwt[i];
+		if ((dev->twt.btwt_mask & BIT(i)) && btwt->id == params->id &&
+		    mt7996_vif_link_phy(btwt->link) == phy) {
+			ret = -EBUSY;
+			goto out;
+		}
+	}
+
+	idx = ffs(~dev->twt.btwt_mask & GENMASK(MT7996_MAX_BTWT_AGRT - 1, 0));
+	if (!idx) {
+		ret = -ENOSPC;
+		goto out;
+	}
+
+	btwt = &dev->twt.btwt[idx - 1];
+	memset(btwt, 0, sizeof(*btwt));
+	btwt->link = link;
+	btwt->id = params->id;
+	btwt->duration = params->min_wake_dur;
+	btwt->mantissa = params->mantissa;
+	btwt->exp = params->exp;
+	btwt->trigger = params->trigger;
+	btwt->announce = !params->unannounced;
+
+	interval = (u64)params->mantissa << params->exp;
+	now = __mt7996_get_tsf(hw, link);
+	btwt->start_tsf = mt7996_mac_btwt_start(sched->start_tsf, now,
+						interval);
+
+	ret = mt7996_mcu_btwt_update(dev, btwt, MCU_TWT_AGRT_ADD);
+	if (ret)
+		goto out;
+
+	dev->twt.btwt_mask |= BIT(idx - 1);
+	sched->start_tsf = btwt->start_tsf;
+
+out:
+	mutex_unlock(&dev->mt76.mutex);
+
+	return ret;
+}
+
+void mt7996_mac_del_btwt(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
+			 struct ieee80211_bss_conf *link_conf, u8 id)
+{
+	struct mt7996_dev *dev = mt7996_hw_dev(hw);
+	struct mt7996_vif_link *link;
+	struct mt7996_btwt *btwt;
+
+	mutex_lock(&dev->mt76.mutex);
+
+	link = mt7996_vif_conf_link(dev, vif, link_conf);
+	btwt = link ? mt7996_mac_btwt_find(dev, link, id) : NULL;
+	if (btwt) {
+		mt7996_mcu_btwt_update(dev, btwt, MCU_TWT_AGRT_DELETE);
+		dev->twt.btwt_mask &= ~BIT(btwt - dev->twt.btwt);
+	}
+
+	mutex_unlock(&dev->mt76.mutex);
+}
+
+int mt7996_mac_btwt_sta_add(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
+			    struct ieee80211_link_sta *link_sta, u8 id)
+{
+	struct mt7996_sta *msta = (struct mt7996_sta *)link_sta->sta->drv_priv;
+	struct mt7996_dev *dev = mt7996_hw_dev(hw);
+	struct mt7996_sta_link *msta_link;
+	struct mt7996_vif_link *link;
+	struct mt7996_btwt *btwt;
+	u8 n, table_id, bit;
+	int ret;
+
+	mutex_lock(&dev->mt76.mutex);
+
+	msta_link = mt76_dereference(msta->link[link_sta->link_id], &dev->mt76);
+	link = mt7996_vif_link(dev, vif, link_sta->link_id);
+	btwt = link ? mt7996_mac_btwt_find(dev, link, id) : NULL;
+	if (!msta_link || !btwt) {
+		ret = -ENOENT;
+		goto out;
+	}
+
+	ret = 0;
+	if (!id)
+		goto out;
+
+	/* the firmware keeps the low octet of the wcid of a member */
+	if (msta_link->wcid.idx > 255) {
+		ret = -EOPNOTSUPP;
+		goto out;
+	}
+
+	if (btwt->n_member == ARRAY_SIZE(btwt->member) ||
+	    dev->twt.n_agrt == MT7996_MAX_TWT_AGRT) {
+		ret = -ENOSPC;
+		goto out;
+	}
+
+	/* the firmware gives each member the first free entry of the
+	 * individual agreement table
+	 */
+	table_id = ffs(~dev->twt.table_mask) - 1;
+	n = btwt->n_member++;
+	btwt->member[n] = msta_link->wcid.idx;
+	btwt->member_table_id[n] = table_id;
+
+	bit = BIT(btwt - dev->twt.btwt);
+	WRITE_ONCE(msta_link->twt.btwt_mask, msta_link->twt.btwt_mask | bit);
+	ret = mt7996_mcu_btwt_update(dev, btwt, MCU_TWT_AGRT_MODIFY);
+	if (ret) {
+		btwt->n_member--;
+		WRITE_ONCE(msta_link->twt.btwt_mask,
+			   msta_link->twt.btwt_mask & ~bit);
+		goto out;
+	}
+
+	dev->twt.table_mask |= BIT(table_id);
+	dev->twt.n_agrt++;
+
+out:
+	mutex_unlock(&dev->mt76.mutex);
+
+	return ret;
+}
+
+void mt7996_mac_btwt_sta_remove(struct ieee80211_hw *hw,
+				struct ieee80211_vif *vif,
+				struct ieee80211_link_sta *link_sta, u8 id)
+{
+	struct mt7996_sta *msta = (struct mt7996_sta *)link_sta->sta->drv_priv;
+	struct mt7996_dev *dev = mt7996_hw_dev(hw);
+	struct mt7996_sta_link *msta_link;
+	struct mt7996_vif_link *link;
+	struct mt7996_btwt *btwt;
+	u8 i, table_id;
+
+	mutex_lock(&dev->mt76.mutex);
+
+	msta_link = mt76_dereference(msta->link[link_sta->link_id], &dev->mt76);
+	link = mt7996_vif_link(dev, vif, link_sta->link_id);
+	btwt = link ? mt7996_mac_btwt_find(dev, link, id) : NULL;
+	if (!msta_link || !btwt)
+		goto out;
+
+	for (i = 0; i < btwt->n_member; i++)
+		if (btwt->member[i] == msta_link->wcid.idx)
+			break;
+
+	if (i == btwt->n_member)
+		goto out;
+
+	table_id = btwt->member_table_id[i];
+	btwt->n_member--;
+	memmove(&btwt->member[i], &btwt->member[i + 1],
+		(btwt->n_member - i) * sizeof(btwt->member[0]));
+	memmove(&btwt->member_table_id[i], &btwt->member_table_id[i + 1],
+		(btwt->n_member - i) * sizeof(btwt->member_table_id[0]));
+
+	mt7996_mcu_btwt_update(dev, btwt, MCU_TWT_AGRT_MODIFY);
+
+	WRITE_ONCE(msta_link->twt.btwt_mask,
+		   msta_link->twt.btwt_mask & ~BIT(btwt - dev->twt.btwt));
+	dev->twt.table_mask &= ~BIT(table_id);
+	dev->twt.n_agrt--;
+
+out:
+	mutex_unlock(&dev->mt76.mutex);
 }

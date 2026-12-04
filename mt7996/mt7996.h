@@ -27,6 +27,11 @@
 #define MT7996_TSF_READ_SPAN_US		1000
 #define MT7996_TSF_WRITE_TRIES		2
 
+/* the firmware starts the count of a template at its pre-TBTT pass, this
+ * long before a TBTT of the link
+ */
+#define MT7996_PRE_TBTT_US		8192
+
 #define to_rssi(field, rcpi)		((FIELD_GET(field, rcpi) - 220) / 2)
 
 #define MT7996_TX_RING_SIZE		2048
@@ -116,6 +121,8 @@
 
 #define MT7996_MAX_TWT_AGRT		16
 #define MT7996_MAX_STA_TWT_AGRT		8
+#define MT7996_MAX_BTWT_AGRT		4
+#define MT7996_MAX_BTWT_MEMBER		8
 #define MT7996_MIN_TWT_DUR		64
 #define MT7996_MAX_QUEUE		(__MT_RXQ_MAX +	__MT_MCUQ_MAX + 3)
 
@@ -247,6 +254,20 @@ struct mt7996_twt_flow {
 	u8 sched:1;
 };
 
+struct mt7996_btwt {
+	struct mt7996_vif_link *link;
+	u64 start_tsf;
+	u16 mantissa;
+	u8 exp;
+	u8 duration;
+	u8 id;
+	bool trigger;
+	bool announce;
+	u8 n_member;
+	u16 member[MT7996_MAX_BTWT_MEMBER];
+	u8 member_table_id[MT7996_MAX_BTWT_MEMBER];
+};
+
 DECLARE_EWMA(avg_signal, 10, 8)
 
 struct mt7996_sta_link {
@@ -272,6 +293,7 @@ struct mt7996_sta_link {
 
 	struct {
 		u8 flowid_mask;
+		u8 btwt_mask;
 		struct mt7996_twt_flow flow[MT7996_MAX_STA_TWT_AGRT];
 	} twt;
 
@@ -739,6 +761,8 @@ struct mt7996_dev {
 	struct {
 		u16 table_mask;
 		u8 n_agrt;
+		u8 btwt_mask;
+		struct mt7996_btwt btwt[MT7996_MAX_BTWT_AGRT];
 	} twt;
 
 	/* the firmware keys an SCS record by its SCSID alone */
@@ -994,6 +1018,8 @@ int mt7996_mcu_twt_agrt_update(struct mt7996_dev *dev,
 			       struct mt7996_vif_link *link,
 			       struct mt7996_twt_flow *flow,
 			       int cmd);
+int mt7996_mcu_btwt_update(struct mt7996_dev *dev, struct mt7996_btwt *btwt,
+			   int cmd);
 int mt7996_mcu_add_dev_info(struct mt7996_phy *phy, struct ieee80211_vif *vif,
 			    struct ieee80211_bss_conf *link_conf,
 			    struct mt76_vif_link *mlink, bool enable);
@@ -1286,6 +1312,16 @@ u8 mt7996_sta_seclink_get(struct mt7996_dev *dev, struct mt7996_sta *msta);
 void mt7996_mac_add_twt_setup(struct ieee80211_hw *hw,
 			      struct ieee80211_sta *sta,
 			      struct ieee80211_twt_setup *twt);
+int mt7996_mac_add_btwt(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
+			struct ieee80211_bss_conf *link_conf,
+			struct ieee80211_btwt_sched *sched);
+void mt7996_mac_del_btwt(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
+			 struct ieee80211_bss_conf *link_conf, u8 id);
+int mt7996_mac_btwt_sta_add(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
+			    struct ieee80211_link_sta *link_sta, u8 id);
+void mt7996_mac_btwt_sta_remove(struct ieee80211_hw *hw,
+				struct ieee80211_vif *vif,
+				struct ieee80211_link_sta *link_sta, u8 id);
 int mt7996_tx_prepare_skb(struct mt76_dev *mdev, void *txwi_ptr,
 			  enum mt76_txq_id qid, struct mt76_wcid *wcid,
 			  struct ieee80211_sta *sta,

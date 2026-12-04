@@ -1132,6 +1132,7 @@ mt7996_twt_stats(struct seq_file *s, void *data)
 {
 	struct mt7996_dev *dev = dev_get_drvdata(s->private);
 	struct mt7996_twt_flow *iter;
+	int i, j;
 
 	mutex_lock(&dev->mt76.mutex);
 
@@ -1147,6 +1148,26 @@ mt7996_twt_stats(struct seq_file *s, void *data)
 			   iter->flowtype ? '-' : 'a',
 			   iter->exp, iter->mantissa,
 			   iter->duration, iter->tsf);
+
+	seq_puts(s, "\nbroadcast: entry | bss | id | flags | exp | mantissa");
+	seq_puts(s, " | duration | start_tsf | members\n");
+	for (i = 0; i < ARRAY_SIZE(dev->twt.btwt); i++) {
+		struct mt7996_btwt *btwt = &dev->twt.btwt[i];
+
+		if (!(dev->twt.btwt_mask & BIT(i)))
+			continue;
+
+		seq_printf(s, "%d | %d | %d | %c%c | %d | %d | %d | %llu |", i,
+			   btwt->link->mt76.idx, btwt->id,
+			   btwt->trigger ? 't' : '-',
+			   btwt->announce ? 'a' : '-',
+			   btwt->exp, btwt->mantissa, btwt->duration,
+			   btwt->start_tsf);
+		for (j = 0; j < btwt->n_member; j++)
+			seq_printf(s, " %d/%d", btwt->member[j],
+				   btwt->member_table_id[j]);
+		seq_putc(s, '\n');
+	}
 
 	mutex_unlock(&dev->mt76.mutex);
 

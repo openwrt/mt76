@@ -1264,7 +1264,8 @@ mt7996_mcu_ps_transition(struct mt7996_dev *dev, u16 wcid_idx, bool ps)
 		return;
 
 	msta_link = container_of(wcid, struct mt7996_sta_link, wcid);
-	if (ps && READ_ONCE(msta_link->twt.flowid_mask))
+	if (ps && (READ_ONCE(msta_link->twt.flowid_mask) ||
+		   READ_ONCE(msta_link->twt.btwt_mask)))
 		return;
 
 	mt7996_mac_sta_ps_set(dev, wcid, ps);
@@ -1896,11 +1897,6 @@ struct mt7996_mld_reconf_data {
 	const u8 *mld_addr;
 	u16 links;
 };
-
-/* the firmware starts the count of a template at its pre-TBTT pass, this
- * long before a TBTT of the link
- */
-#define MT7996_PRE_TBTT_US	8192
 
 /* slack for the conversion of the removal TBTT to boot time */
 #define MT7996_RECONF_EVENT_MARGIN_US	20000
@@ -6088,6 +6084,19 @@ mt7996_mcu_beacon_partner_csa_count(struct ieee80211_bss_conf *conf, u8 *frame,
 }
 
 static void
+mt7996_mcu_beacon_btwt(struct sk_buff *rskb,
+		       struct ieee80211_mutable_offsets *offs)
+{
+	struct bss_bcn_btwt_tlv *btwt;
+	struct tlv *tlv;
+
+	/* offset 0 also clears the offset of an earlier template */
+	tlv = mt7996_mcu_add_uni_tlv(rskb, UNI_BSS_INFO_BCN_BTWT, sizeof(*btwt));
+	btwt = (struct bss_bcn_btwt_tlv *)tlv;
+	btwt->btwt_ie_pos = cpu_to_le16(offs->btwt_offset);
+}
+
+static void
 mt7996_mcu_beacon_partner_csa(struct mt7996_dev *dev, struct sk_buff *rskb,
 			      struct sk_buff *skb, u8 *frame,
 			      struct ieee80211_vif *vif,
@@ -7119,6 +7128,8 @@ mt7996_mcu_beacon_cut(struct sk_buff *skb,
 				offs->sta_prof_cntdwn_offs[i][j] -= len;
 	if (offs->mbssid_off > pos)
 		offs->mbssid_off -= len;
+	if (offs->btwt_offset > pos)
+		offs->btwt_offset -= len;
 }
 
 struct mt7996_mcu_rnr_strip {
@@ -7393,6 +7404,7 @@ mt7996_mcu_beacon_upload(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 				      (u8 *)bcn + sizeof(*bcn) + MT_TXD_SIZE,
 				      vif, link, &offs, now);
 	mt7996_mcu_beacon_attlm(rskb, skb, vif, &offs);
+	mt7996_mcu_beacon_btwt(rskb, &offs);
 	mt7996_mcu_beacon_ml_reconf(dev, vif, link_conf, link, skb, &offs,
 				    &reconf);
 	if (mt7996_mcu_beacon_crit_update_keep(dev, link, cu, cntdwn,
@@ -9698,55 +9710,96 @@ int mt7996_mcu_update_bss_color(struct mt7996_dev *dev,
 #define TWT_AGRT_ANNOUNCE	BIT(1)
 #define TWT_AGRT_PROTECT	BIT(2)
 
+#define TWT_PEER_BTWT		BIT(14)
+
+struct mt7996_mcu_twt_agrt_req {
+	/* fixed field */
+	u8 bss;
+	u8 _rsv[3];
+
+	__le16 tag;
+	__le16 len;
+	u8 tbl_idx;
+	u8 cmd;
+	u8 own_mac_idx;
+	u8 flowid; /* 0xff for group id */
+	__le16 peer_id; /* specify the peer_id (msb=0)
+			 * or group_id (msb=1)
+			 */
+	u8 duration; /* 256 us */
+	u8 bss_idx;
+	__le64 start_tsf;
+	__le16 mantissa;
+	u8 exponent;
+	u8 is_ap;
+	u8 agrt_params;
+	u8 __rsv2[3];
+	u8 member_cnt;
+	u8 __rsv3[3];
+	__le16 member[MT7996_MAX_BTWT_MEMBER];
+} __packed;
+
+static void
+mt7996_mcu_twt_agrt_init(struct mt7996_mcu_twt_agrt_req *req,
+			 struct mt7996_vif_link *link, int cmd)
+{
+	memset(req, 0, sizeof(*req));
+	req->tag = cpu_to_le16(UNI_CMD_TWT_ARGT_UPDATE);
+	req->len = cpu_to_le16(sizeof(*req) - 4);
+	req->cmd = cmd;
+	req->own_mac_idx = link->mt76.omac_idx;
+	req->bss = link->mt76.idx;
+	req->bss_idx = link->mt76.idx;
+	req->is_ap = true;
+}
+
 int mt7996_mcu_twt_agrt_update(struct mt7996_dev *dev,
 			       struct mt7996_vif_link *link,
 			       struct mt7996_twt_flow *flow,
 			       int cmd)
 {
-	struct {
-		/* fixed field */
-		u8 bss;
-		u8 _rsv[3];
+	struct mt7996_mcu_twt_agrt_req req;
 
-		__le16 tag;
-		__le16 len;
-		u8 tbl_idx;
-		u8 cmd;
-		u8 own_mac_idx;
-		u8 flowid; /* 0xff for group id */
-		__le16 peer_id; /* specify the peer_id (msb=0)
-				 * or group_id (msb=1)
-				 */
-		u8 duration; /* 256 us */
-		u8 bss_idx;
-		__le64 start_tsf;
-		__le16 mantissa;
-		u8 exponent;
-		u8 is_ap;
-		u8 agrt_params;
-		u8 __rsv2[23];
-	} __packed req = {
-		.tag = cpu_to_le16(UNI_CMD_TWT_ARGT_UPDATE),
-		.len = cpu_to_le16(sizeof(req) - 4),
-		.tbl_idx = flow->table_id,
-		.cmd = cmd,
-		.own_mac_idx = link->mt76.omac_idx,
-		.flowid = flow->id,
-		.peer_id = cpu_to_le16(flow->wcid),
-		.duration = flow->duration,
-		.bss = link->mt76.idx,
-		.bss_idx = link->mt76.idx,
-		.start_tsf = cpu_to_le64(flow->tsf),
-		.mantissa = flow->mantissa,
-		.exponent = flow->exp,
-		.is_ap = true,
-	};
+	mt7996_mcu_twt_agrt_init(&req, link, cmd);
+	req.tbl_idx = flow->table_id;
+	req.flowid = flow->id;
+	req.peer_id = cpu_to_le16(flow->wcid);
+	req.duration = flow->duration;
+	req.start_tsf = cpu_to_le64(flow->tsf);
+	req.mantissa = flow->mantissa;
+	req.exponent = flow->exp;
 
 	if (flow->protection)
 		req.agrt_params |= TWT_AGRT_PROTECT;
 	if (!flow->flowtype)
 		req.agrt_params |= TWT_AGRT_ANNOUNCE;
 	if (flow->trigger)
+		req.agrt_params |= TWT_AGRT_TRIGGER;
+
+	return mt76_mcu_send_msg(&dev->mt76, MCU_WM_UNI_CMD(TWT),
+				 &req, sizeof(req), true);
+}
+
+int mt7996_mcu_btwt_update(struct mt7996_dev *dev, struct mt7996_btwt *btwt,
+			   int cmd)
+{
+	struct mt7996_mcu_twt_agrt_req req;
+	int i;
+
+	mt7996_mcu_twt_agrt_init(&req, btwt->link, cmd);
+	req.tbl_idx = btwt - dev->twt.btwt;
+	req.peer_id = cpu_to_le16(TWT_PEER_BTWT | btwt->id);
+	req.duration = btwt->duration;
+	req.start_tsf = cpu_to_le64(btwt->start_tsf);
+	req.mantissa = cpu_to_le16(btwt->mantissa);
+	req.exponent = btwt->exp;
+	req.member_cnt = btwt->n_member;
+	for (i = 0; i < btwt->n_member; i++)
+		req.member[i] = cpu_to_le16(btwt->member[i]);
+
+	if (btwt->announce)
+		req.agrt_params |= TWT_AGRT_ANNOUNCE;
+	if (btwt->trigger)
 		req.agrt_params |= TWT_AGRT_TRIGGER;
 
 	return mt76_mcu_send_msg(&dev->mt76, MCU_WM_UNI_CMD(TWT),
