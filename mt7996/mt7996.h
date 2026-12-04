@@ -424,6 +424,12 @@ struct mt7996_vif_link {
 	bool bcn_cntdwn;
 	bool bcn_enabled;
 
+	/* BSS of each partner CSA entry that the last command named; the
+	 * firmware keeps a count and a Max Channel Switch Time per entry
+	 */
+	u8 partner_csa_bss[__MT_MAX_BAND];
+	u8 partner_csa_named;
+
 	/* critical update of the last template that the firmware accepted,
 	 * under mt76_dev.lock
 	 */

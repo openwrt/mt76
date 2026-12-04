@@ -6083,6 +6083,151 @@ mt7996_mcu_beacon_partner_csa_count(struct ieee80211_bss_conf *conf, u8 *frame,
 			frame[offs[i]] = count;
 }
 
+struct mt7996_mcu_partner_csa {
+	struct bss_bcn_partner_csa_tlv *tlv;
+	u8 bss_idx[__MT_MAX_BAND];
+	u8 named;
+	u8 clear;
+};
+
+struct mt7996_mcu_partner_csa_cntr {
+	u16 pos;
+	u8 bss_idx;
+};
+
+#define MT7996_PARTNER_CSA_CNTR_MAX	(IEEE80211_MLD_MAX_NUM_LINKS + \
+					 IEEE80211_MAX_MBSSID_CRIT_UPDATE)
+
+static int
+mt7996_mcu_beacon_partner_csa_cntr(struct mt7996_dev *dev, struct sk_buff *skb,
+				   u8 *frame,
+				   struct mt7996_mcu_partner_csa_cntr *cntr,
+				   int n, const u16 *offs,
+				   struct ieee80211_bss_conf *conf, u64 now)
+{
+	struct ieee80211_bss_conf *cs_conf;
+	struct mt7996_vif_link *cs_link;
+	u16 pos = offs[0];
+
+	if (!pos)
+		return n;
+
+	cs_link = mt7996_mcu_beacon_cntdwn_link(dev, conf, &cs_conf);
+	if (!cs_link)
+		return n;
+
+	mt7996_mcu_beacon_partner_csa_count(cs_conf, frame, offs, now);
+
+	if (pos < 4 || skb->data[pos - 4] != WLAN_EID_CHANNEL_SWITCH)
+		return n;
+
+	cntr[n].pos = pos - 4;
+	cntr[n].bss_idx = cs_link->mt76.idx;
+
+	return n + 1;
+}
+
+static int
+mt7996_mcu_beacon_partner_csa_kept(struct mt7996_vif_link *link,
+				   unsigned long entries, u8 bss_idx)
+{
+	int idx;
+
+	entries &= link->partner_csa_named;
+	for_each_set_bit(idx, &entries, __MT_MAX_BAND)
+		if (link->partner_csa_bss[idx] == bss_idx)
+			return idx;
+
+	return -1;
+}
+
+static void
+mt7996_mcu_beacon_partner_csa_set(struct mt7996_mcu_partner_csa *pcsa,
+				  const struct mt7996_mcu_partner_csa_cntr *cntr,
+				  int idx)
+{
+	pcsa->tlv->csa_ie_pos[idx] = cpu_to_le16(cntr->pos);
+	pcsa->tlv->bss_idx[idx] = cntr->bss_idx;
+	pcsa->bss_idx[idx] = cntr->bss_idx;
+	pcsa->named |= BIT(idx);
+}
+
+/* the firmware reads one entry per band of the chip, skips the entry at the
+ * band of the template, and keeps the count and Max Channel Switch Time of
+ * an entry until offset 0 clears it
+ */
+static void
+mt7996_mcu_beacon_partner_csa_place(struct mt7996_dev *dev,
+				    struct mt7996_vif_link *link,
+				    struct mt7996_mcu_partner_csa *pcsa,
+				    const struct mt7996_mcu_partner_csa_cntr *cntr,
+				    int n)
+{
+	unsigned long free = 0, clean, placed = 0;
+	int i, idx;
+
+	for (idx = 0; idx < __MT_MAX_BAND; idx++)
+		if (mt7996_band_valid(dev, idx) && idx != link->mt76.band_idx)
+			free |= BIT(idx);
+
+	for (i = 0; i < n; i++) {
+		idx = mt7996_mcu_beacon_partner_csa_kept(link, free,
+							 cntr[i].bss_idx);
+		if (idx < 0)
+			continue;
+
+		mt7996_mcu_beacon_partner_csa_set(pcsa, &cntr[i], idx);
+		free &= ~BIT(idx);
+		placed |= BIT(i);
+	}
+
+	for (i = 0; i < n; i++) {
+		if (placed & BIT(i))
+			continue;
+
+		if (!free) {
+			dev_warn_once(dev->mt76.dev,
+				      "no partner CSA entry left, a per-STA profile keeps its count\n");
+			return;
+		}
+
+		clean = free & ~link->partner_csa_named;
+		idx = __ffs(clean ?: free);
+		if (!clean)
+			pcsa->clear |= BIT(idx);
+
+		mt7996_mcu_beacon_partner_csa_set(pcsa, &cntr[i], idx);
+		free &= ~BIT(idx);
+	}
+}
+
+/* offset 0 clears an entry, and a BSS index of 63 or more leaves it as it is */
+static void
+mt7996_mcu_beacon_partner_csa_clear(struct mt7996_dev *dev,
+				    struct mt7996_vif_link *link, u8 entries)
+{
+	struct bss_bcn_partner_csa_tlv *partner;
+	struct sk_buff *skb;
+	struct tlv *tlv;
+	int idx;
+
+	skb = __mt7996_mcu_alloc_bss_req(&dev->mt76, &link->mt76,
+					 sizeof(struct bss_req_hdr) +
+					 sizeof(*partner));
+	if (IS_ERR(skb))
+		return;
+
+	tlv = mt7996_mcu_add_uni_tlv(skb, UNI_BSS_INFO_BCN_PARTNER_CSA,
+				     sizeof(*partner));
+	partner = (struct bss_bcn_partner_csa_tlv *)tlv;
+	for (idx = 0; idx < __MT_MAX_BAND; idx++)
+		if (!(entries & BIT(idx)))
+			partner->bss_idx[idx] = 0xff;
+
+	mt76_mcu_skb_send_msg(&dev->mt76, skb,
+			      MCU_WMWA_UNI_CMD(BSS_INFO_UPDATE), true);
+}
+
 static void
 mt7996_mcu_beacon_btwt(struct sk_buff *rskb,
 		       struct ieee80211_mutable_offsets *offs)
@@ -6100,49 +6245,37 @@ static void
 mt7996_mcu_beacon_partner_csa(struct mt7996_dev *dev, struct sk_buff *rskb,
 			      struct sk_buff *skb, u8 *frame,
 			      struct ieee80211_vif *vif,
+			      struct ieee80211_bss_conf *link_conf,
 			      struct mt7996_vif_link *link,
-			      struct ieee80211_mutable_offsets *offs, u64 now)
+			      struct ieee80211_mutable_offsets *offs,
+			      struct mt7996_mcu_partner_csa *pcsa, u64 now)
 {
-	struct bss_bcn_partner_csa_tlv *partner;
+	struct mt7996_mcu_partner_csa_cntr cntr[MT7996_PARTNER_CSA_CNTR_MAX];
 	struct ieee80211_bss_conf *conf;
-	unsigned int link_id;
-	struct tlv *tlv;
+	unsigned int link_id, i;
+	int n = 0;
 
-	if (!ieee80211_vif_is_mld(vif) ||
+	if ((!ieee80211_vif_is_mld(vif) && !link_conf->bssid_indicator) ||
 	    !wiphy_ext_feature_isset(mt76_hw(dev)->wiphy,
 				     NL80211_EXT_FEATURE_STA_PROF_CNTDWN))
 		return;
 
-	tlv = mt7996_mcu_add_uni_tlv(rskb, UNI_BSS_INFO_BCN_PARTNER_CSA,
-				     sizeof(*partner));
-	partner = (struct bss_bcn_partner_csa_tlv *)tlv;
+	pcsa->tlv = (struct bss_bcn_partner_csa_tlv *)
+		mt7996_mcu_add_uni_tlv(rskb, UNI_BSS_INFO_BCN_PARTNER_CSA,
+				       sizeof(*pcsa->tlv));
 
-	for_each_vif_active_link(vif, conf, link_id) {
-		const u16 *cs_offs = offs->sta_prof_cntdwn_offs[link_id];
-		struct ieee80211_bss_conf *cs_conf;
-		struct mt7996_vif_link *cs_link;
-		u16 pos = cs_offs[0];
-		u8 band;
+	for_each_vif_active_link(vif, conf, link_id)
+		n = mt7996_mcu_beacon_partner_csa_cntr(dev, skb, frame, cntr, n,
+						       offs->sta_prof_cntdwn_offs[link_id],
+						       conf, now);
 
-		if (!pos)
-			continue;
+	for (i = 0; i < offs->n_mbssid_sta_prof_cntdwn; i++)
+		n = mt7996_mcu_beacon_partner_csa_cntr(dev, skb, frame, cntr, n,
+						       offs->mbssid_sta_prof_cntdwn[i].offs,
+						       offs->mbssid_sta_prof_cntdwn[i].link_conf,
+						       now);
 
-		cs_link = mt7996_mcu_beacon_cntdwn_link(dev, conf, &cs_conf);
-		if (!cs_link)
-			continue;
-
-		mt7996_mcu_beacon_partner_csa_count(cs_conf, frame, cs_offs, now);
-
-		if (pos < 4 || skb->data[pos - 4] != WLAN_EID_CHANNEL_SWITCH)
-			continue;
-
-		band = cs_link->mt76.band_idx;
-		if (band >= __MT_MAX_BAND || band == link->mt76.band_idx)
-			continue;
-
-		partner->csa_ie_pos[band] = cpu_to_le16(pos - 4);
-		partner->bss_idx[band] = cs_link->mt76.idx;
-	}
+	mt7996_mcu_beacon_partner_csa_place(dev, link, pcsa, cntr, n);
 }
 
 struct mt7996_mcu_ml_reconf {
@@ -7126,6 +7259,10 @@ mt7996_mcu_beacon_cut(struct sk_buff *skb,
 		for (j = 0; j < ARRAY_SIZE(offs->sta_prof_cntdwn_offs[i]); j++)
 			if (offs->sta_prof_cntdwn_offs[i][j] > pos)
 				offs->sta_prof_cntdwn_offs[i][j] -= len;
+	for (i = 0; i < offs->n_mbssid_sta_prof_cntdwn; i++)
+		for (j = 0; j < ARRAY_SIZE(offs->mbssid_sta_prof_cntdwn[i].offs); j++)
+			if (offs->mbssid_sta_prof_cntdwn[i].offs[j] > pos)
+				offs->mbssid_sta_prof_cntdwn[i].offs[j] -= len;
 	if (offs->mbssid_off > pos)
 		offs->mbssid_off -= len;
 	if (offs->btwt_offset > pos)
@@ -7323,6 +7460,7 @@ mt7996_mcu_beacon_upload(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 	struct mt76_phy *mphy = mt76_vif_link_phy(&link->mt76);
 	struct mt7996_dev *dev = mt7996_hw_dev(hw);
 	struct mt76_vif_link *mlink = &link->mt76;
+	struct mt7996_mcu_partner_csa pcsa = {};
 	struct mt7996_mcu_ml_reconf reconf = {};
 	struct ieee80211_mutable_offsets offs;
 	struct ieee80211_tx_info *info;
@@ -7402,7 +7540,7 @@ mt7996_mcu_beacon_upload(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 	mt7996_mcu_beacon_crit_update(dev, skb, vif, link_conf, &offs, cu);
 	mt7996_mcu_beacon_partner_csa(dev, rskb, skb,
 				      (u8 *)bcn + sizeof(*bcn) + MT_TXD_SIZE,
-				      vif, link, &offs, now);
+				      vif, link_conf, link, &offs, &pcsa, now);
 	mt7996_mcu_beacon_attlm(rskb, skb, vif, &offs);
 	mt7996_mcu_beacon_btwt(rskb, &offs);
 	mt7996_mcu_beacon_ml_reconf(dev, vif, link_conf, link, skb, &offs,
@@ -7469,8 +7607,16 @@ out:
 	 * the TBTT that takes this one, so the template that starts a removal
 	 * goes up without a wait for its answer
 	 */
+	if (pcsa.clear)
+		mt7996_mcu_beacon_partner_csa_clear(dev, link, pcsa.clear);
 	ret = mt7996_mcu_beacon_send(dev, link, rskb, cu, !started,
 				     &ambiguous);
+	/* the firmware runs tag 37 also where it defers or refuses tag 7 */
+	if (pcsa.tlv) {
+		memcpy(link->partner_csa_bss, pcsa.bss_idx,
+		       sizeof(link->partner_csa_bss));
+		link->partner_csa_named = pcsa.named;
+	}
 	if (ret == -EBUSY && again) {
 		dev_warn(dev->mt76.dev,
 			 "beacon template of link %u lost, sending it without removal entries\n",
