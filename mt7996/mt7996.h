@@ -1324,7 +1324,8 @@ int mt7996_mac_add_btwt(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 void mt7996_mac_del_btwt(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 			 struct ieee80211_bss_conf *link_conf, u8 id);
 int mt7996_mac_btwt_sta_add(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
-			    struct ieee80211_link_sta *link_sta, u8 id);
+			    struct ieee80211_link_sta *link_sta, u8 id,
+			    u8 dl_tids, u8 ul_tids);
 void mt7996_mac_btwt_sta_remove(struct ieee80211_hw *hw,
 				struct ieee80211_vif *vif,
 				struct ieee80211_link_sta *link_sta, u8 id);

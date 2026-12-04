@@ -3922,7 +3922,8 @@ void mt7996_mac_del_btwt(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 }
 
 int mt7996_mac_btwt_sta_add(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
-			    struct ieee80211_link_sta *link_sta, u8 id)
+			    struct ieee80211_link_sta *link_sta, u8 id,
+			    u8 dl_tids, u8 ul_tids)
 {
 	struct mt7996_sta *msta = (struct mt7996_sta *)link_sta->sta->drv_priv;
 	struct mt7996_dev *dev = mt7996_hw_dev(hw);
