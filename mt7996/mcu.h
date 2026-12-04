@@ -656,6 +656,13 @@ struct bss_bcn_partner_csa_tlv {
 	u8 rsv[3];
 } __packed;
 
+struct bss_bcn_btwt_tlv {
+	__le16 tag;
+	__le16 len;
+	__le16 btwt_ie_pos;
+	u8 rsv[2];
+} __packed;
+
 #define MAX_ATTLM_NUM	1
 
 struct bss_bcn_attlm_offset_tlv {
@@ -1226,7 +1233,8 @@ enum {
 					 sizeof(struct bss_bcn_ml_reconf_tlv) +	\
 					 sizeof(struct bss_bcn_ml_reconf_offset) * \
 					 __MT_MAX_BAND +			\
-					 sizeof(struct bss_bcn_attlm_offset_tlv))
+					 sizeof(struct bss_bcn_attlm_offset_tlv) + \
+					 sizeof(struct bss_bcn_btwt_tlv))
 #define MT7996_MAX_BSS_OFFLOAD_SIZE	(MT7996_MCU_WA_LEN_MAX -		\
 					 (sizeof(struct mt76_connac2_mcu_uni_txd) - \
 					  MT_TXD_SIZE))
