@@ -1429,9 +1429,9 @@ static void mt7925_mac_link_sta_assoc(struct mt76_dev *mdev,
 
 	ewma_avg_signal_init(&mlink->avg_ack_signal);
 
-	mt7925_mac_wtbl_update(dev, mlink->wcid.idx,
-			       MT_WTBL_UPDATE_ADM_COUNT_CLEAR);
-	memset(mlink->airtime_ac, 0, sizeof(mlink->airtime_ac));
+	if (mt7925_mac_wtbl_update(dev, mlink->wcid.idx,
+				   MT_WTBL_UPDATE_ADM_COUNT_CLEAR))
+		memset(mlink->airtime_ac, 0, sizeof(mlink->airtime_ac));
 
 	mt7925_mcu_sta_update(dev, link_sta, vif, mlink, true,
 			      MT76_STA_INFO_STATE_ASSOC, NULL);

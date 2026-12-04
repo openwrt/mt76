@@ -283,6 +283,7 @@ static int mt7925u_suspend(struct usb_interface *intf, pm_message_t state)
 	pm->suspended = true;
 	dev->hif_resumed = false;
 	flush_work(&dev->reset_work);
+	flush_work(&dev->clear_airtime_work);
 	cancel_delayed_work_sync(&dev->mlo_pm_work);
 
 	mt76_connac_mcu_set_hif_suspend(&dev->mt76, true, false);
@@ -359,11 +360,13 @@ static void mt7925u_disconnect(struct usb_interface *usb_intf)
 {
 	struct mt792x_dev *dev = usb_get_intfdata(usb_intf);
 
-	/* mt792xu_disconnect() ends in mt76_free_device(), so the work has to
-	 * go before it rather than after mt76_unregister_device() as on PCI.
+	/* mt792xu_disconnect() ends in mt76_free_device(), so the works have
+	 * to go before it rather than after mt76_unregister_device() as on PCI.
 	 */
-	if (dev)
+	if (dev) {
 		cancel_work_sync(&dev->nan_deferred_work);
+		cancel_work_sync(&dev->clear_airtime_work);
+	}
 
 	mt792xu_disconnect(usb_intf);
 }

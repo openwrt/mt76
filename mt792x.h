@@ -16,6 +16,9 @@
 
 #define MT792x_MAX_INTERFACES	4
 #define MT792x_WTBL_SIZE	20
+#if MT792x_WTBL_SIZE > 128
+#error "MT792x_WTBL_SIZE must not exceed 128"
+#endif
 #define MT792x_WTBL_RESERVED	(MT792x_WTBL_SIZE - 1)
 #define MT792x_WTBL_STA		(MT792x_WTBL_RESERVED - MT792x_MAX_INTERFACES)
 /* Sentinel for a lazily-allocated wcid that has not yet been assigned a slot.
@@ -415,6 +418,9 @@ struct mt792x_dev {
 
 	struct work_struct ipv6_ns_work;
 	struct delayed_work mlo_pm_work;
+	struct work_struct clear_airtime_work;
+	spinlock_t wtbl_update_lock;
+	u32 wtbl_update_mask[MT792x_WTBL_SIZE];
 	/* IPv6 addresses for WoWLAN */
 	struct sk_buff_head ipv6_ns_list;
 

@@ -476,6 +476,12 @@ struct sta_rec_state_v2 {
 	u8 rsv2[2];
 } __packed;
 
+struct sta_rec_clear_tx_airtime {
+	__le16 tag;
+	__le16 len;
+	u8 rsv[4];
+} __packed;
+
 struct sta_rec_mld {
 	__le16 tag;
 	__le16 len;
