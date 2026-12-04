@@ -63,14 +63,14 @@ int mt76_get_of_data_from_mtd(struct mt76_dev *dev, void *eep, int offset, int l
 	if (!part)
 		part = np->name;
 
-	mtd = get_mtd_device_nm(part);
-	if (IS_ERR(mtd)) {
-		ret =  PTR_ERR(mtd);
+	if (size <= sizeof(*list)) {
+		ret = -EINVAL;
 		goto out_put_node;
 	}
 
-	if (size <= sizeof(*list)) {
-		ret = -EINVAL;
+	mtd = get_mtd_device_nm(part);
+	if (IS_ERR(mtd)) {
+		ret =  PTR_ERR(mtd);
 		goto out_put_node;
 	}
 
