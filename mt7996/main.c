@@ -3326,6 +3326,23 @@ mt7996_get_tsf(struct ieee80211_hw *hw, struct ieee80211_vif *vif)
 	return ret;
 }
 
+static u64
+mt7996_get_link_tsf(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
+		    unsigned int link_id)
+{
+	struct mt7996_dev *dev = mt7996_hw_dev(hw);
+	struct mt7996_vif_link *link;
+	u64 ret = 0;
+
+	mutex_lock(&dev->mt76.mutex);
+	link = mt7996_vif_link(dev, vif, link_id);
+	if (link)
+		ret = __mt7996_get_tsf(hw, link);
+	mutex_unlock(&dev->mt76.mutex);
+
+	return ret;
+}
+
 static void
 mt7996_tsf_load(struct mt7996_dev *dev, u8 band, u16 n, u64 val, u32 mode)
 {
@@ -4681,6 +4698,7 @@ const struct ieee80211_ops mt7996_ops = {
 	.get_et_stats = mt7996_get_et_stats,
 	.get_et_strings = mt7996_get_et_strings,
 	.get_tsf = mt7996_get_tsf,
+	.get_link_tsf = mt7996_get_link_tsf,
 	.set_tsf = mt7996_set_tsf,
 	.offset_tsf = mt7996_offset_tsf,
 	.get_survey = mt76_get_survey,
