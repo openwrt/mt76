@@ -4737,5 +4737,6 @@ const struct ieee80211_ops mt7996_ops = {
 	.adv_ttlm_request = mt7996_adv_ttlm_request,
 	.adv_ttlm_cancel = mt7996_adv_ttlm_cancel,
 	.set_sta_ttlm = mt7996_set_sta_ttlm,
+	.can_neg_ttlm = mt76_can_neg_ttlm,
 	.sta_set_epcs = mt7996_sta_set_epcs,
 };
