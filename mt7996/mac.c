@@ -1509,6 +1509,7 @@ mt7996_mac_tx_free(struct mt7996_dev *dev, void *data, int len)
 	struct mt76_phy *phy2 = mdev->phys[MT_BAND1];
 	struct mt76_phy *phy3 = mdev->phys[MT_BAND2];
 	struct ieee80211_link_sta *link_sta = NULL;
+	struct mt7996_sta *msta = NULL;
 	struct mt76_txwi_cache *txwi;
 	struct mt76_wcid *wcid = NULL;
 	LIST_HEAD(free_list);
@@ -1548,7 +1549,6 @@ mt7996_mac_tx_free(struct mt7996_dev *dev, void *data, int len)
 		if (info & MT_TXFREE_INFO_PAIR) {
 			struct ieee80211_sta *sta;
 			unsigned long valid_links;
-			struct mt7996_sta *msta;
 			unsigned int id;
 			u16 idx;
 
@@ -1557,6 +1557,7 @@ mt7996_mac_tx_free(struct mt7996_dev *dev, void *data, int len)
 			sta = wcid_to_sta(wcid);
 			if (!sta) {
 				link_sta = NULL;
+				msta = NULL;
 				goto next;
 			}
 
@@ -1592,7 +1593,7 @@ next:
 		} else if (info & MT_TXFREE_INFO_HEADER) {
 			u32 tx_retries = 0, tx_failed = 0, count;
 
-			if (!wcid)
+			if (!msta)
 				continue;
 
 			count = FIELD_GET(MT_TXFREE_INFO_COUNT, info);
@@ -1600,8 +1601,8 @@ next:
 			tx_failed = tx_retries +
 				!!FIELD_GET(MT_TXFREE_INFO_STAT, info);
 
-			wcid->stats.tx_retries += tx_retries;
-			wcid->stats.tx_failed += tx_failed;
+			atomic_add(tx_retries, &msta->tx_retries);
+			atomic_add(tx_failed, &msta->tx_failed);
 			continue;
 		}
 

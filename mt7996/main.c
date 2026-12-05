@@ -2904,6 +2904,11 @@ mt7996_mac_sta_links_stats_reset(struct mt7996_dev *dev,
 	unsigned int link_id;
 
 	links &= ~sta->valid_links;
+	if (links & BIT(msta->deflink_id)) {
+		msta->tx_failed_base = msta->tx_failed_last;
+		msta->tx_retries_base = msta->tx_retries_last;
+	}
+
 	for_each_set_bit(link_id, &links, IEEE80211_MLD_MAX_NUM_LINKS) {
 		struct mt7996_sta_link *msta_link;
 
@@ -3512,10 +3517,10 @@ static void mt7996_sta_statistics(struct ieee80211_hw *hw,
 				  struct ieee80211_sta *sta,
 				  struct station_info *sinfo)
 {
-	u32 tx_packets = 0, rx_packets = 0, tx_failed = 0, tx_retries = 0;
 	struct mt7996_dev *dev = mt7996_hw_dev(hw);
 	struct mt7996_sta *msta = (struct mt7996_sta *)sta->drv_priv;
 	struct mt7996_sta_link *msta_link;
+	u32 tx_packets = 0, rx_packets = 0;
 	u64 tx_bytes = 0, rx_bytes = 0;
 	unsigned int link_id;
 
@@ -3535,18 +3540,16 @@ static void mt7996_sta_statistics(struct ieee80211_hw *hw,
 		if (!iter)
 			continue;
 
-		tx_failed += iter->wcid.stats.tx_failed;
-		tx_retries += iter->wcid.stats.tx_retries;
 		tx_bytes += iter->wcid.stats.tx_bytes;
 		rx_bytes += iter->wcid.stats.rx_bytes;
 		tx_packets += iter->wcid.stats.tx_packets;
 		rx_packets += iter->wcid.stats.rx_packets;
 	}
 
-	sinfo->tx_failed = tx_failed;
+	sinfo->tx_failed = atomic_read(&msta->tx_failed);
 	sinfo->filled |= BIT_ULL(NL80211_STA_INFO_TX_FAILED);
 
-	sinfo->tx_retries = tx_retries;
+	sinfo->tx_retries = atomic_read(&msta->tx_retries);
 	sinfo->filled |= BIT_ULL(NL80211_STA_INFO_TX_RETRIES);
 
 	sinfo->ack_signal = (s8)msta_link->ack_signal;
@@ -3595,6 +3598,17 @@ static void mt7996_link_sta_statistics(struct ieee80211_hw *hw,
 	link_sinfo->tx_bytes = msta_link->tx_bytes_last -
 			       msta_link->tx_bytes_base;
 	link_sinfo->filled |= BIT_ULL(NL80211_STA_INFO_TX_BYTES64);
+
+	if (link_sta->link_id == msta->deflink_id) {
+		msta->tx_failed_last = atomic_read(&msta->tx_failed);
+		msta->tx_retries_last = atomic_read(&msta->tx_retries);
+		link_sinfo->tx_failed = msta->tx_failed_last -
+					msta->tx_failed_base;
+		link_sinfo->tx_retries = msta->tx_retries_last -
+					 msta->tx_retries_base;
+	}
+	link_sinfo->filled |= BIT_ULL(NL80211_STA_INFO_TX_FAILED) |
+			      BIT_ULL(NL80211_STA_INFO_TX_RETRIES);
 
 	link_sinfo->tx_duration = msta_link->airtime_tx;
 	link_sinfo->rx_duration = msta_link->airtime_rx;

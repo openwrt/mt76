@@ -397,6 +397,14 @@ struct mt7996_sta {
 	u64 airtime_tx[IEEE80211_NUM_ACS];
 	u64 airtime_rx[IEEE80211_NUM_ACS];
 
+	/* TX free names the wcid of the TXD, not the link of the frame */
+	atomic_t tx_failed;
+	atomic_t tx_retries;
+	u32 tx_failed_last;
+	u32 tx_retries_last;
+	u32 tx_failed_base;
+	u32 tx_retries_base;
+
 	u16 ba_tx_mask;
 	u16 ba_rx_mask;
 	struct mt7996_sta_ba ba_tx[IEEE80211_NUM_TIDS];
