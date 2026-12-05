@@ -287,6 +287,9 @@ struct mt7996_sta_link {
 	u64 airtime_tx;
 	u64 airtime_rx;
 
+	u64 tx_bytes_last;
+	u64 tx_bytes_base;
+
 	unsigned long changed;
 
 	struct mt76_connac_sta_key_conf bip;

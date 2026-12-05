@@ -2895,6 +2895,24 @@ mt7996_mac_sta_links_bss_add(struct mt7996_dev *dev, struct ieee80211_vif *vif,
 	}
 }
 
+/* mac80211 took the last reported counters of a link that left valid_links */
+static void
+mt7996_mac_sta_links_stats_reset(struct mt7996_dev *dev,
+				 struct ieee80211_sta *sta, unsigned long links)
+{
+	struct mt7996_sta *msta = (struct mt7996_sta *)sta->drv_priv;
+	unsigned int link_id;
+
+	links &= ~sta->valid_links;
+	for_each_set_bit(link_id, &links, IEEE80211_MLD_MAX_NUM_LINKS) {
+		struct mt7996_sta_link *msta_link;
+
+		msta_link = mt7996_sta_link_protected(dev, msta, link_id);
+		if (msta_link)
+			msta_link->tx_bytes_base = msta_link->tx_bytes_last;
+	}
+}
+
 static int
 mt7996_mac_sta_change_links(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 			    struct ieee80211_sta *sta, u16 old_links,
@@ -2907,6 +2925,7 @@ mt7996_mac_sta_change_links(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 
 	mutex_lock(&dev->mt76.mutex);
 
+	mt7996_mac_sta_links_stats_reset(dev, sta, rem);
 	mt7996_mac_sta_links_reset(dev, vif, sta, rem);
 	mt7996_mac_sta_remove_links(dev, vif, sta, rem, false);
 	mt7996_mac_sta_links_bss_add(dev, vif, sta, add);
@@ -3571,6 +3590,11 @@ static void mt7996_link_sta_statistics(struct ieee80211_hw *hw,
 
 	if (mt7996_wcid_txrate_get(&msta_link->wcid, &link_sinfo->txrate))
 		link_sinfo->filled |= BIT_ULL(NL80211_STA_INFO_TX_BITRATE);
+
+	msta_link->tx_bytes_last = READ_ONCE(msta_link->wcid.stats.tx_bytes);
+	link_sinfo->tx_bytes = msta_link->tx_bytes_last -
+			       msta_link->tx_bytes_base;
+	link_sinfo->filled |= BIT_ULL(NL80211_STA_INFO_TX_BYTES64);
 
 	link_sinfo->tx_duration = msta_link->airtime_tx;
 	link_sinfo->rx_duration = msta_link->airtime_rx;
