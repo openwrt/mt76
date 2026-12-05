@@ -337,6 +337,11 @@ struct mt7915_dev {
 		u8 n_agrt;
 	} twt;
 
+	struct {
+		struct completion done;
+		u16 wlan_idx;
+	} wa_tx_stat;
+
 	bool vow_atf_en;
 
 	struct reset_control *rstc;

@@ -520,6 +520,9 @@ mt7915_mcu_rx_wa_tx_stat(struct mt7915_dev *dev, struct sk_buff *skb)
 	if (wcid)
 		wcid->stats.tx_packets += le32_to_cpu(res->tx_packets);
 	rcu_read_unlock();
+
+	if (wlan_idx == READ_ONCE(dev->wa_tx_stat.wlan_idx))
+		complete(&dev->wa_tx_stat.done);
 }
 
 static void
@@ -4511,7 +4514,7 @@ int mt7915_mcu_wed_wa_tx_stats(struct mt7915_dev *dev, u16 wlan_idx)
 	} __packed req = {
 		.cmd = cpu_to_le32(0x15),
 	};
-	int len;
+	int len, ret;
 
 	if (is_mt7915(&dev->mt76)) {
 		if (wlan_idx > 0xff)
@@ -4525,8 +4528,18 @@ int mt7915_mcu_wed_wa_tx_stats(struct mt7915_dev *dev, u16 wlan_idx)
 		len = sizeof(req);
 	}
 
-	return mt76_mcu_send_msg(&dev->mt76, MCU_WA_PARAM_CMD(QUERY) |
-				 MT76_MCU_CMD_READ, &req, len, false);
+	mutex_lock(&dev->mt76.mutex);
+	WRITE_ONCE(dev->wa_tx_stat.wlan_idx, wlan_idx);
+	reinit_completion(&dev->wa_tx_stat.done);
+
+	ret = mt76_mcu_send_msg(&dev->mt76, MCU_WA_PARAM_CMD(QUERY) |
+				MT76_MCU_CMD_READ, &req, len, false);
+	if (!ret)
+		wait_for_completion_timeout(&dev->wa_tx_stat.done,
+					    msecs_to_jiffies(100));
+	mutex_unlock(&dev->mt76.mutex);
+
+	return ret;
 }
 
 int mt7915_mcu_rf_regval(struct mt7915_dev *dev, u32 regidx, u32 *val, bool set)

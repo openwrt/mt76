@@ -1327,6 +1327,7 @@ int mt7915_register_device(struct mt7915_dev *dev)
 	INIT_WORK(&dev->reset_work, mt7915_mac_reset_work);
 	INIT_WORK(&dev->dump_work, mt7915_mac_dump_work);
 	mutex_init(&dev->dump_mutex);
+	init_completion(&dev->wa_tx_stat.done);
 
 	dev->dbdc_support = mt7915_band_config(dev);
 
