@@ -545,6 +545,7 @@ mt7996_init_wiphy(struct ieee80211_hw *hw, struct mtk_wed_device *wed)
 	wiphy_ext_feature_set(wiphy, NL80211_EXT_FEATURE_AP_NEG_TTLM);
 	wiphy_ext_feature_set(wiphy,
 			      NL80211_EXT_FEATURE_AP_REMOVAL_TIMER_OFFLOAD);
+	wiphy_ext_feature_set(wiphy, NL80211_EXT_FEATURE_CSA_BEACON_UPDATE);
 	if (mt7996_has_sta_prof_cntdwn(dev))
 		wiphy_ext_feature_set(wiphy,
 				      NL80211_EXT_FEATURE_STA_PROF_CNTDWN);
