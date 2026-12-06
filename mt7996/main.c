@@ -1436,6 +1436,7 @@ mt7996_mac_sta_init_link(struct mt7996_dev *dev,
 
 	rcu_assign_pointer(dev->mt76.wcid[idx], &msta_link->wcid);
 	mt76_wcid_init(&msta_link->wcid, phy->mt76->band_idx);
+	mt7996_mac_sta_ps_update(dev, msta);
 
 	return 0;
 }
@@ -1454,6 +1455,7 @@ void mt7996_mac_sta_remove_link(struct mt7996_dev *dev,
 	if (flush) {
 		rcu_assign_pointer(msta->link[link_id], NULL);
 		rcu_assign_pointer(dev->mt76.wcid[msta_link->wcid.idx], NULL);
+		mt7996_mac_sta_ps_update(dev, msta);
 	}
 
 	spin_lock_bh(&dev->mt76.sta_poll_lock);

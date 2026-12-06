@@ -2538,13 +2538,37 @@ mt7996_mac_reset_sta_iter(void *data, struct ieee80211_sta *sta)
 		mt7996_mac_sta_remove_link(dev, sta, i, true);
 }
 
+void mt7996_mac_sta_ps_update(struct mt7996_dev *dev, struct mt7996_sta *msta)
+{
+	bool dozing = false;
+	unsigned int link_id;
+
+	rcu_read_lock();
+	for (link_id = 0; link_id < ARRAY_SIZE(msta->link); link_id++) {
+		struct mt7996_sta_link *msta_link;
+
+		msta_link = rcu_dereference(msta->link[link_id]);
+		if (!msta_link)
+			continue;
+
+		dozing = test_bit(MT_WCID_FLAG_PS, &msta_link->wcid.flags);
+		if (!dozing)
+			break;
+	}
+	rcu_read_unlock();
+
+	mt76_wcid_tx_limit_set(&dev->mt76, &msta->deflink.wcid,
+			       dozing ? MT_PS_TX_LIMIT : 0);
+}
+
 void mt7996_mac_sta_ps_set(struct mt7996_dev *dev, struct mt76_wcid *wcid,
 			   bool ps)
 {
+	struct mt7996_sta_link *msta_link;
+
+	msta_link = container_of(wcid, struct mt7996_sta_link, wcid);
 	mt76_sta_ps_transition(&dev->mt76, wcid, ps);
-	if (wcid == mt76_wcid_primary(wcid))
-		mt76_wcid_tx_limit_set(&dev->mt76, wcid,
-				       ps ? MT_PS_TX_LIMIT : 0);
+	mt7996_mac_sta_ps_update(dev, msta_link->sta);
 }
 
 static void
