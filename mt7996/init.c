@@ -1205,8 +1205,25 @@ out:
 
 static int mt7996_variant_type_init(struct mt7996_dev *dev)
 {
-	u32 val = mt76_rr(dev, MT_PAD_GPIO);
+	struct device_node *np = dev->mt76.dev->of_node;
+	const char *prop = "mediatek,radio-variant";
+	u32 val;
 	u8 var_type;
+
+	if (of_property_present(np, prop)) {
+		const char *name;
+
+		if (of_property_read_string(np, prop, &name) ||
+		    mt76_chip(&dev->mt76) != MT7996_DEVICE_ID ||
+		    strcmp(name, "mt7996-444"))
+			return dev_err_probe(dev->mt76.dev, -EINVAL,
+					     "invalid %s property\n", prop);
+
+		dev->var.type = MT7996_VAR_TYPE_444;
+		return 0;
+	}
+
+	val = mt76_rr(dev, MT_PAD_GPIO);
 
 	switch (mt76_chip(&dev->mt76)) {
 	case MT7996_DEVICE_ID:
