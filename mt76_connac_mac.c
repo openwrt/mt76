@@ -407,7 +407,7 @@ mt76_connac2_mac_write_txwi_8023(__le32 *txwi, struct sk_buff *skb,
 
 static void
 mt76_connac2_mac_write_txwi_80211(struct mt76_dev *dev, __le32 *txwi,
-				  struct sk_buff *skb,
+				  struct sk_buff *skb, struct mt76_wcid *wcid,
 				  struct ieee80211_key_conf *key)
 {
 	struct ieee80211_hdr *hdr = (struct ieee80211_hdr *)skb->data;
@@ -449,8 +449,9 @@ mt76_connac2_mac_write_txwi_80211(struct mt76_dev *dev, __le32 *txwi,
 	      FIELD_PREP(MT_TXD2_SUB_TYPE, fc_stype) |
 	      FIELD_PREP(MT_TXD2_MULTICAST, multicast);
 
-	if (key && multicast && ieee80211_is_robust_mgmt_frame(skb) &&
-	    key->cipher == WLAN_CIPHER_SUITE_AES_CMAC) {
+	if (key && multicast && !wcid->sta &&
+	    ieee80211_is_robust_mgmt_frame(skb) &&
+	    !ieee80211_is_group_privacy_action(skb)) {
 		val |= MT_TXD2_BIP;
 		txwi[3] &= ~cpu_to_le32(MT_TXD3_PROTECT_FRAME);
 	}
@@ -588,7 +589,7 @@ void mt76_connac2_mac_write_txwi(struct mt76_dev *dev, __le32 *txwi,
 	if (is_8023)
 		mt76_connac2_mac_write_txwi_8023(txwi, skb, wcid);
 	else
-		mt76_connac2_mac_write_txwi_80211(dev, txwi, skb, key);
+		mt76_connac2_mac_write_txwi_80211(dev, txwi, skb, wcid, key);
 
 	if (txwi[2] & cpu_to_le32(MT_TXD2_FIX_RATE)) {
 		/* Fixed rata is available just for 802.11 txd */
