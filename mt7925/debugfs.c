@@ -207,6 +207,10 @@ mt7925_pm_set(void *data, u64 val)
 
 	mt7925_set_runtime_pm(dev);
 
+	if (!pm->enable && test_bit(MT76_STATE_RUNNING, &dev->mphy.state))
+		ieee80211_queue_delayed_work(mt76_hw(dev), &dev->mphy.mac_work,
+					     MT792x_WATCHDOG_TIME);
+
 	return 0;
 out:
 	mutex_unlock(&dev->mt76.mutex);
