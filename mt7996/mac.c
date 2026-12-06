@@ -731,7 +731,9 @@ mt7996_mac_write_txwi_80211(struct mt7996_dev *dev, __le32 *txwi,
 	    (wcid->hw_key_idx2 == 6 || wcid->hw_key_idx2 == 7))
 		hw_bigtk = true;
 
-	if ((key && multicast && ieee80211_is_robust_mgmt_frame(skb)) || hw_bigtk) {
+	if ((key && multicast && !wcid->sta &&
+	     ieee80211_is_robust_mgmt_frame(skb) &&
+	     !ieee80211_is_group_privacy_action(skb)) || hw_bigtk) {
 		val |= MT_TXD1_BIP;
 		txwi[3] &= ~cpu_to_le32(MT_TXD3_PROTECT_FRAME);
 	}
