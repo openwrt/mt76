@@ -161,6 +161,7 @@ struct mt7915_sta {
 
 	struct {
 		u8 flowid_mask;
+		u16 tx_limit;
 		struct mt7915_twt_flow flow[MT7915_MAX_STA_TWT_AGRT];
 	} twt;
 };

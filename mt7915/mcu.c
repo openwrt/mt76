@@ -423,11 +423,24 @@ mt7915_mcu_rx_bcc_notify(struct mt7915_dev *dev, struct sk_buff *skb)
 			mt7915_mcu_cca_finish, mphy->hw);
 }
 
+static u16
+mt7915_mcu_ps_limit(struct mt7915_sta *msta, u16 limit, bool v2)
+{
+	if (!msta->twt.tx_limit)
+		return MT_PS_TX_LIMIT;
+
+	if (!v2)
+		return msta->twt.tx_limit;
+
+	return min_not_zero(msta->twt.tx_limit, limit);
+}
+
 static void
 mt7915_mcu_rx_ps_sync(struct mt7915_dev *dev, struct sk_buff *skb)
 {
 	struct mt7915_mcu_ps_notify_v2 *p2 = (void *)skb->data;
 	struct mt7915_mcu_ps_notify *p = (void *)skb->data;
+	struct mt7915_sta *msta;
 	struct mt76_wcid *wcid;
 	u16 wcid_idx, limit;
 	bool v2, ps;
@@ -453,16 +466,24 @@ mt7915_mcu_rx_ps_sync(struct mt7915_dev *dev, struct sk_buff *skb)
 	if (!wcid || !wcid_to_sta(wcid))
 		return;
 
+	msta = container_of(wcid, struct mt7915_sta, wcid);
 	if (limit == MT7915_PS_LIMIT_TWT || limit == MT7915_PS_LIMIT_TWT_MANY) {
-		if (v2)
-			mt76_wcid_tx_limit_set(&dev->mt76, wcid, ps ? limit : 0);
-		if (ps)
-			mt7915_mac_sta_ps_transition(dev, wcid, false);
+		msta->twt.tx_limit = ps ? limit : 0;
+		if (!ps) {
+			bool dozing = test_bit(MT_WCID_FLAG_PS, &wcid->flags);
+
+			mt76_wcid_tx_limit_set(&dev->mt76, wcid,
+					       dozing ? MT_PS_TX_LIMIT : 0);
+			return;
+		}
+
+		mt76_wcid_tx_limit_set(&dev->mt76, wcid, v2 ? limit : 0);
+		mt7915_mac_sta_ps_transition(dev, wcid, false);
 		return;
 	}
 
-	if (!ps)
-		mt76_wcid_tx_limit_set(&dev->mt76, wcid, 0);
+	mt76_wcid_tx_limit_set(&dev->mt76, wcid,
+			       ps ? mt7915_mcu_ps_limit(msta, limit, v2) : 0);
 	mt7915_mac_sta_ps_transition(dev, wcid, ps);
 }
 
@@ -1905,7 +1926,8 @@ out:
 	if (ret)
 		return ret;
 
-	mt76_wcid_tx_limit_set(&dev->mt76, &msta->wcid, 0);
+	if (!test_bit(MT_WCID_FLAG_PS, &msta->wcid.flags))
+		mt76_wcid_tx_limit_set(&dev->mt76, &msta->wcid, 0);
 
 	if (conn_state == CONN_STATE_DISCONNECT)
 		return 0;
