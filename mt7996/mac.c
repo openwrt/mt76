@@ -4,6 +4,7 @@
  */
 
 #include <linux/etherdevice.h>
+#include <linux/if_vlan.h>
 #include <linux/timekeeping.h>
 #include "coredump.h"
 #include "mt7996.h"
@@ -1284,6 +1285,9 @@ int mt7996_tx_prepare_skb(struct mt76_dev *mdev, void *txwi_ptr,
 	/* mt76_tx_status_skb_add() clears info->control.flags */
 	host_txd = !is_8023 ||
 		   (info->control.flags & IEEE80211_TX_CTRL_EXPLICIT_UP);
+	/* SDO does not take the TID of a VLAN tagged frame from its DSCP */
+	if (is_8023)
+		host_txd |= eth_type_vlan(((struct ethhdr *)hdr)->h_proto);
 
 	pid = mt76_tx_status_skb_add(mdev, wcid, tx_info->skb);
 	memset(txwi_ptr, 0, MT_TXD_SIZE);
