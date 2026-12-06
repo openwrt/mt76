@@ -3421,6 +3421,10 @@ int mt76_connac2_load_patch(struct mt76_dev *dev, const char *fw_name)
 		return 0;
 	case PATCH_NOT_DL_SEM_SUCCESS:
 		break;
+	case -ETIMEDOUT:
+		/* rom might have granted the semaphore anyway */
+		mt76_connac_mcu_patch_sem_ctrl(dev, false);
+		fallthrough;
 	default:
 		dev_err(dev->dev, "Failed to get patch semaphore\n");
 		return -EAGAIN;
