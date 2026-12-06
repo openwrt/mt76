@@ -788,8 +788,8 @@ int mt7615_mac_write_txwi(struct mt7615_dev *dev, __le32 *txwi,
 	      FIELD_PREP(MT_TXD2_SUB_TYPE, fc_stype) |
 	      FIELD_PREP(MT_TXD2_MULTICAST, multicast);
 	if (key) {
-		if (multicast && ieee80211_is_robust_mgmt_frame(skb) &&
-		    key->cipher == WLAN_CIPHER_SUITE_AES_CMAC) {
+		if (multicast && !sta && ieee80211_is_robust_mgmt_frame(skb) &&
+		    !ieee80211_is_group_privacy_action(skb)) {
 			val |= MT_TXD2_BIP;
 			txwi[3] = 0;
 		} else {
