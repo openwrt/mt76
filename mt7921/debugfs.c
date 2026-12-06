@@ -166,6 +166,10 @@ mt7921_pm_set(void *data, u64 val)
 	pm->enable_user = val;
 	mt7921_set_runtime_pm(dev);
 	mt76_connac_power_save_sched(&dev->mphy, pm);
+
+	if (!pm->enable && test_bit(MT76_STATE_RUNNING, &dev->mphy.state))
+		ieee80211_queue_delayed_work(mt76_hw(dev), &dev->mphy.mac_work,
+					     MT792x_WATCHDOG_TIME);
 out:
 	mutex_unlock(&dev->mt76.mutex);
 
