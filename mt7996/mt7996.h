@@ -254,6 +254,13 @@ struct mt7996_twt_flow {
 	u8 sched:1;
 };
 
+struct mt7996_btwt_member {
+	u16 wcid;
+	u8 table_id;
+	u8 dl_tids;
+	u8 ul_tids;
+};
+
 struct mt7996_btwt {
 	struct mt7996_vif_link *link;
 	u64 start_tsf;
@@ -263,9 +270,11 @@ struct mt7996_btwt {
 	u8 id;
 	bool trigger;
 	bool announce;
+	bool restricted;
+	u8 dl_tids;
+	u8 ul_tids;
 	u8 n_member;
-	u16 member[MT7996_MAX_BTWT_MEMBER];
-	u8 member_table_id[MT7996_MAX_BTWT_MEMBER];
+	struct mt7996_btwt_member member[MT7996_MAX_BTWT_MEMBER];
 };
 
 DECLARE_EWMA(avg_signal, 10, 8)
@@ -1036,7 +1045,7 @@ int mt7996_mcu_twt_agrt_update(struct mt7996_dev *dev,
 			       struct mt7996_twt_flow *flow,
 			       int cmd);
 int mt7996_mcu_btwt_update(struct mt7996_dev *dev, struct mt7996_btwt *btwt,
-			   int cmd);
+			   int cmd, u8 dl_tids, u8 ul_tids);
 int mt7996_mcu_add_dev_info(struct mt7996_phy *phy, struct ieee80211_vif *vif,
 			    struct ieee80211_bss_conf *link_conf,
 			    struct mt76_vif_link *mlink, bool enable);

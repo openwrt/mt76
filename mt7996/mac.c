@@ -3865,6 +3865,13 @@ int mt7996_mac_add_btwt(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 	struct mt7996_phy *phy;
 	u64 interval, now;
 	int i, idx, ret;
+	bool restricted;
+
+	/* the firmware serves the lowest TID of each direction alone */
+	restricted = params->recommendation == IEEE80211_TWT_BCAST_RECOMM_RTWT;
+	if (restricted &&
+	    (hweight8(params->dl_tids) > 1 || hweight8(params->ul_tids) > 1))
+		return -EOPNOTSUPP;
 
 	mutex_lock(&dev->mt76.mutex);
 
@@ -3902,13 +3909,19 @@ int mt7996_mac_add_btwt(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 	btwt->exp = params->exp;
 	btwt->trigger = params->trigger;
 	btwt->announce = !params->unannounced;
+	btwt->restricted = restricted;
+	if (restricted) {
+		btwt->dl_tids = params->dl_tids;
+		btwt->ul_tids = params->ul_tids;
+	}
 
 	interval = (u64)params->mantissa << params->exp;
 	now = __mt7996_get_tsf(hw, link);
 	btwt->start_tsf = mt7996_mac_btwt_start(sched->start_tsf, now,
 						interval);
 
-	ret = mt7996_mcu_btwt_update(dev, btwt, MCU_TWT_AGRT_ADD);
+	ret = mt7996_mcu_btwt_update(dev, btwt, MCU_TWT_AGRT_ADD,
+				     btwt->dl_tids, btwt->ul_tids);
 	if (ret)
 		goto out;
 
@@ -3933,7 +3946,7 @@ void mt7996_mac_del_btwt(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 	link = mt7996_vif_conf_link(dev, vif, link_conf);
 	btwt = link ? mt7996_mac_btwt_find(dev, link, id) : NULL;
 	if (btwt) {
-		mt7996_mcu_btwt_update(dev, btwt, MCU_TWT_AGRT_DELETE);
+		mt7996_mcu_btwt_update(dev, btwt, MCU_TWT_AGRT_DELETE, 0, 0);
 		dev->twt.btwt_mask &= ~BIT(btwt - dev->twt.btwt);
 	}
 
@@ -3946,10 +3959,11 @@ int mt7996_mac_btwt_sta_add(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 {
 	struct mt7996_sta *msta = (struct mt7996_sta *)link_sta->sta->drv_priv;
 	struct mt7996_dev *dev = mt7996_hw_dev(hw);
+	struct mt7996_btwt_member *member;
 	struct mt7996_sta_link *msta_link;
 	struct mt7996_vif_link *link;
 	struct mt7996_btwt *btwt;
-	u8 n, table_id, bit;
+	u8 table_id, bit;
 	int ret;
 
 	mutex_lock(&dev->mt76.mutex);
@@ -3982,13 +3996,17 @@ int mt7996_mac_btwt_sta_add(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 	 * individual agreement table
 	 */
 	table_id = ffs(~dev->twt.table_mask) - 1;
-	n = btwt->n_member++;
-	btwt->member[n] = msta_link->wcid.idx;
-	btwt->member_table_id[n] = table_id;
+	member = &btwt->member[btwt->n_member++];
+	member->wcid = msta_link->wcid.idx;
+	member->table_id = table_id;
+	member->dl_tids = dl_tids;
+	member->ul_tids = ul_tids;
 
+	/* the firmware takes the TIDs of a member from the MODIFY that adds it */
 	bit = BIT(btwt - dev->twt.btwt);
 	WRITE_ONCE(msta_link->twt.btwt_mask, msta_link->twt.btwt_mask | bit);
-	ret = mt7996_mcu_btwt_update(dev, btwt, MCU_TWT_AGRT_MODIFY);
+	ret = mt7996_mcu_btwt_update(dev, btwt, MCU_TWT_AGRT_MODIFY, dl_tids,
+				     ul_tids);
 	if (ret) {
 		btwt->n_member--;
 		WRITE_ONCE(msta_link->twt.btwt_mask,
@@ -4025,20 +4043,18 @@ void mt7996_mac_btwt_sta_remove(struct ieee80211_hw *hw,
 		goto out;
 
 	for (i = 0; i < btwt->n_member; i++)
-		if (btwt->member[i] == msta_link->wcid.idx)
+		if (btwt->member[i].wcid == msta_link->wcid.idx)
 			break;
 
 	if (i == btwt->n_member)
 		goto out;
 
-	table_id = btwt->member_table_id[i];
+	table_id = btwt->member[i].table_id;
 	btwt->n_member--;
 	memmove(&btwt->member[i], &btwt->member[i + 1],
 		(btwt->n_member - i) * sizeof(btwt->member[0]));
-	memmove(&btwt->member_table_id[i], &btwt->member_table_id[i + 1],
-		(btwt->n_member - i) * sizeof(btwt->member_table_id[0]));
 
-	mt7996_mcu_btwt_update(dev, btwt, MCU_TWT_AGRT_MODIFY);
+	mt7996_mcu_btwt_update(dev, btwt, MCU_TWT_AGRT_MODIFY, 0, 0);
 
 	WRITE_ONCE(msta_link->twt.btwt_mask,
 		   msta_link->twt.btwt_mask & ~BIT(btwt - dev->twt.btwt));

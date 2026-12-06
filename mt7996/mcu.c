@@ -9860,6 +9860,7 @@ int mt7996_mcu_update_bss_color(struct mt7996_dev *dev,
 #define TWT_AGRT_ANNOUNCE	BIT(1)
 #define TWT_AGRT_PROTECT	BIT(2)
 
+#define TWT_PEER_RTWT		BIT(13)
 #define TWT_PEER_BTWT		BIT(14)
 
 struct mt7996_mcu_twt_agrt_req {
@@ -9885,7 +9886,9 @@ struct mt7996_mcu_twt_agrt_req {
 	u8 agrt_params;
 	u8 __rsv2[3];
 	u8 member_cnt;
-	u8 __rsv3[3];
+	u8 __rsv3;
+	u8 dl_tids;
+	u8 ul_tids;
 	__le16 member[MT7996_MAX_BTWT_MEMBER];
 } __packed;
 
@@ -9931,21 +9934,28 @@ int mt7996_mcu_twt_agrt_update(struct mt7996_dev *dev,
 }
 
 int mt7996_mcu_btwt_update(struct mt7996_dev *dev, struct mt7996_btwt *btwt,
-			   int cmd)
+			   int cmd, u8 dl_tids, u8 ul_tids)
 {
 	struct mt7996_mcu_twt_agrt_req req;
+	u16 peer_id = TWT_PEER_BTWT | btwt->id;
 	int i;
 
 	mt7996_mcu_twt_agrt_init(&req, btwt->link, cmd);
+	if (btwt->restricted) {
+		peer_id |= TWT_PEER_RTWT;
+		req.dl_tids = dl_tids;
+		req.ul_tids = ul_tids;
+	}
+
 	req.tbl_idx = btwt - dev->twt.btwt;
-	req.peer_id = cpu_to_le16(TWT_PEER_BTWT | btwt->id);
+	req.peer_id = cpu_to_le16(peer_id);
 	req.duration = btwt->duration;
 	req.start_tsf = cpu_to_le64(btwt->start_tsf);
 	req.mantissa = cpu_to_le16(btwt->mantissa);
 	req.exponent = btwt->exp;
 	req.member_cnt = btwt->n_member;
 	for (i = 0; i < btwt->n_member; i++)
-		req.member[i] = cpu_to_le16(btwt->member[i]);
+		req.member[i] = cpu_to_le16(btwt->member[i].wcid);
 
 	if (btwt->announce)
 		req.agrt_params |= TWT_AGRT_ANNOUNCE;

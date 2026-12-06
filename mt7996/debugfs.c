@@ -1150,22 +1150,33 @@ mt7996_twt_stats(struct seq_file *s, void *data)
 			   iter->duration, iter->tsf);
 
 	seq_puts(s, "\nbroadcast: entry | bss | id | flags | exp | mantissa");
-	seq_puts(s, " | duration | start_tsf | members\n");
+	seq_puts(s, " | duration | start_tsf | tids | members\n");
 	for (i = 0; i < ARRAY_SIZE(dev->twt.btwt); i++) {
 		struct mt7996_btwt *btwt = &dev->twt.btwt[i];
 
 		if (!(dev->twt.btwt_mask & BIT(i)))
 			continue;
 
-		seq_printf(s, "%d | %d | %d | %c%c | %d | %d | %d | %llu |", i,
+		seq_printf(s, "%d | %d | %d | %c%c%c | %d | %d | %d | %llu |", i,
 			   btwt->link->mt76.idx, btwt->id,
 			   btwt->trigger ? 't' : '-',
 			   btwt->announce ? 'a' : '-',
+			   btwt->restricted ? 'r' : '-',
 			   btwt->exp, btwt->mantissa, btwt->duration,
 			   btwt->start_tsf);
-		for (j = 0; j < btwt->n_member; j++)
-			seq_printf(s, " %d/%d", btwt->member[j],
-				   btwt->member_table_id[j]);
+		if (btwt->restricted)
+			seq_printf(s, " %02x/%02x |", btwt->dl_tids,
+				   btwt->ul_tids);
+		else
+			seq_puts(s, " - |");
+		for (j = 0; j < btwt->n_member; j++) {
+			struct mt7996_btwt_member *member = &btwt->member[j];
+
+			seq_printf(s, " %d/%d", member->wcid, member->table_id);
+			if (btwt->restricted)
+				seq_printf(s, "/%02x/%02x", member->dl_tids,
+					   member->ul_tids);
+		}
 		seq_putc(s, '\n');
 	}
 
