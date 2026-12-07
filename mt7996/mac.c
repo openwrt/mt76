@@ -331,6 +331,15 @@ mt7996_wed_check_ppe(struct mt7996_dev *dev, struct mt76_queue *q,
 				 msta_link->wcid.idx);
 }
 
+static bool mt7996_mac_rx_no_flow_learn(__le16 fc, u8 qos_ctl)
+{
+	u8 ack_policy = qos_ctl & IEEE80211_QOS_CTL_ACK_POLICY_MASK;
+
+	return !ieee80211_is_data_qos(fc) ||
+	       (qos_ctl & IEEE80211_QOS_CTL_TID_MASK) >= IEEE80211_NUM_UPS ||
+	       ack_policy == IEEE80211_QOS_CTL_ACK_POLICY_NOACK;
+}
+
 static int
 mt7996_mac_fill_rx(struct mt7996_dev *dev, enum mt76_rxq_id q,
 		   struct sk_buff *skb, u32 *info)
@@ -617,6 +626,9 @@ mt7996_mac_fill_rx(struct mt7996_dev *dev, enum mt76_rxq_id q,
 		skb_set_mac_header(skb, (unsigned char *)hdr - skb->data);
 	} else {
 		status->flag |= RX_FLAG_8023;
+		if (rxd1 & MT_RXD1_NORMAL_GROUP_4)
+			status->no_flow_learn =
+				mt7996_mac_rx_no_flow_learn(fc, qos_ctl);
 		mt7996_wed_check_ppe(dev, &dev->mt76.q_rx[q], msta, skb,
 				     *info);
 		mt76_npu_check_ppe(&dev->mt76, skb, *info);
