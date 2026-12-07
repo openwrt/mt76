@@ -332,6 +332,7 @@ struct mt7996_sta {
 	u8 conn_state;
 	u16 peer_mld_links;
 	u16 fw_mld_idx;
+	u8 eml_bands;
 
 	unsigned long wcid_flags;
 	u16 airtime_weight;
