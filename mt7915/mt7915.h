@@ -159,6 +159,9 @@ struct mt7915_sta {
 	u8 conn_state;
 	u16 airtime_weight;
 
+	/* entry whose association took this one out of the RX search */
+	struct mt7915_sta *rx_off_owner;
+
 	struct {
 		u8 flowid_mask;
 		u16 tx_limit;
@@ -540,6 +543,8 @@ int mt7915_mcu_add_rate_ctrl(struct mt7915_dev *dev, struct ieee80211_vif *vif,
 			     bool changed);
 int mt7915_mcu_add_smps(struct mt7915_dev *dev, struct ieee80211_vif *vif,
 			struct ieee80211_sta *sta);
+int mt7915_mcu_set_wtbl_rx(struct mt7915_dev *dev, struct mt76_wcid *wcid,
+			   bool enable);
 int mt7915_mcu_get_wtbl_pn(struct mt7915_dev *dev, struct mt76_wcid *wcid,
 			   u64 *pn);
 int mt7915_mcu_set_wtbl_pn(struct mt7915_dev *dev, struct mt76_wcid *wcid,

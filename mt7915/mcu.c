@@ -1609,6 +1609,29 @@ int mt7915_mcu_add_smps(struct mt7915_dev *dev, struct ieee80211_vif *vif,
 					      RATE_PARAM_MMPS_UPDATE);
 }
 
+int mt7915_mcu_set_wtbl_rx(struct mt7915_dev *dev, struct mt76_wcid *wcid,
+			   bool enable)
+{
+	struct wtbl_req_hdr *wtbl_hdr;
+	struct sk_buff *skb = NULL;
+	struct wtbl_rx *rx;
+	struct tlv *tlv;
+
+	wtbl_hdr = mt76_connac_mcu_alloc_wtbl_req(&dev->mt76, wcid, WTBL_SET,
+						  NULL, &skb);
+	if (IS_ERR(wtbl_hdr))
+		return PTR_ERR(wtbl_hdr);
+
+	tlv = mt76_connac_mcu_add_nested_tlv(skb, WTBL_RX, sizeof(*rx),
+					     wtbl_hdr, NULL);
+	rx = (struct wtbl_rx *)tlv;
+	rx->rca2 = 1;
+	rx->rv = enable;
+
+	return mt76_mcu_skb_send_msg(&dev->mt76, skb,
+				     MCU_EXT_CMD(WTBL_UPDATE), true);
+}
+
 static struct sk_buff *
 mt7915_mcu_wtbl_pn_req(struct mt7915_dev *dev, struct mt76_wcid *wcid,
 		       int op, u64 pn)
