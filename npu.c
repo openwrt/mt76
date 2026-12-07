@@ -532,17 +532,17 @@ EXPORT_SYMBOL_GPL(mt76_npu_init);
 
 void mt76_npu_deinit(struct mt76_dev *dev)
 {
-	struct airoha_ppe_dev *ppe_dev;
-	struct airoha_npu *npu;
+	struct airoha_ppe_dev *ppe_dev = NULL;
+	struct airoha_npu *npu = NULL;
 
 	mutex_lock(&dev->mutex);
 
-	npu = rcu_replace_pointer(dev->mmio.npu, NULL,
+	npu = rcu_replace_pointer(dev->mmio.npu, npu,
 				  lockdep_is_held(&dev->mutex));
 	if (npu)
 		airoha_npu_put(npu);
 
-	ppe_dev = rcu_replace_pointer(dev->mmio.ppe_dev, NULL,
+	ppe_dev = rcu_replace_pointer(dev->mmio.ppe_dev, ppe_dev,
 				      lockdep_is_held(&dev->mutex));
 	if (ppe_dev)
 		airoha_ppe_put_dev(ppe_dev);
