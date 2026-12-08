@@ -265,6 +265,7 @@ int mt7921_register_device(struct mt792x_dev *dev)
 		return ret;
 
 	hw->wiphy->reg_notifier = mt7921_regd_notifier;
+	hw->wiphy->flags |= WIPHY_FLAG_NOTIFY_REGDOM_BY_DRIVER;
 	dev->mphy.sband_2g.sband.ht_cap.cap |=
 			IEEE80211_HT_CAP_LDPC_CODING |
 			IEEE80211_HT_CAP_MAX_AMSDU;

@@ -158,6 +158,31 @@ void mt7921_regd_notifier(struct wiphy *wiphy,
 	struct mt76_connac_pm *pm = &dev->pm;
 	struct mt76_dev *mdev = &dev->mt76;
 
+	/* cfg80211 has applied the regdomain passed to
+	 * regulatory_set_wiphy_regd(), so the channel state is valid now.
+	 * Redo the firmware update, unless the regdomain is not the one
+	 * requested last (world fallback, or a newer request is pending).
+	 */
+	if (req->initiator == NL80211_REGDOM_SET_BY_DRIVER &&
+	    MT7921_REGD_SUPPORTED(&dev->phy)) {
+		if (memcmp(req->alpha2, mdev->alpha2, 2) ||
+		    dev->hw_full_reset ||
+		    !test_bit(MT76_STATE_MCU_RUNNING, &dev->mphy.state))
+			return;
+
+		/* only the PCIe resume path sends the update */
+		if (pm->suspended) {
+			if (mt76_is_mmio(mdev))
+				dev->regd_change = true;
+			return;
+		}
+
+		dev->regd_change = true;
+		mt7921_mcu_regd_update(dev, mdev->alpha2, ENVIRON_ANY);
+
+		return;
+	}
+
 	if (req->initiator == NL80211_REGDOM_SET_BY_USER &&
 	    !dev->regd_user)
 		dev->regd_user = true;
