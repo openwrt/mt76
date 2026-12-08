@@ -5720,20 +5720,38 @@ enum hrtimer_restart mt7996_mcu_beacon_cntdwn_timer(struct hrtimer *timer)
 	return HRTIMER_NORESTART;
 }
 
-static void
-mt7996_mcu_beacon_mbss(struct sk_buff *rskb, struct sk_buff *skb,
-		       struct bss_bcn_content_tlv *bcn,
-		       struct ieee80211_mutable_offsets *offs)
+/* the firmware counts the Expected Duration field down once the mapping is
+ * established, which is when the Mapping Switch Time field leaves the element
+ */
+static const struct element *
+mt7996_mcu_beacon_attlm_find(const u8 *ies, size_t len)
 {
-	struct bss_bcn_mbss_tlv *mbss;
 	const struct element *elem;
-	struct tlv *tlv;
 
-	tlv = mt7996_mcu_add_uni_tlv(rskb, UNI_BSS_INFO_BCN_MBSSID, sizeof(*mbss));
+	for_each_element_extid(elem, WLAN_EID_EXT_TID_TO_LINK_MAPPING, ies, len) {
+		const struct ieee80211_ttlm_elem *ttlm = (const void *)(elem->data + 1);
 
-	mbss = (struct bss_bcn_mbss_tlv *)tlv;
-	mbss->offset[0] = cpu_to_le16(offs->tim_offset);
-	mbss->bitmap = cpu_to_le32(1);
+		if (!ieee80211_tid_to_link_map_size_ok(elem->data + 1,
+						       elem->datalen - 1))
+			continue;
+
+		if (!(ttlm->control & IEEE80211_TTLM_CONTROL_SWITCH_TIME_PRESENT) &&
+		    (ttlm->control & IEEE80211_TTLM_CONTROL_EXPECTED_DUR_PRESENT))
+			return elem;
+	}
+
+	return NULL;
+}
+
+static void
+mt7996_mcu_beacon_mbss_walk(struct sk_buff *skb,
+			    struct ieee80211_mutable_offsets *offs,
+			    void (*fn)(void *data, struct sk_buff *skb,
+				       const struct element *profile,
+				       const u8 *idx_ie, u8 bssid_index),
+			    void *data)
+{
+	const struct element *elem;
 
 	for_each_element_id(elem, WLAN_EID_MULTIPLE_BSSID,
 			    &skb->data[offs->mbssid_off],
@@ -5763,11 +5781,38 @@ mt7996_mcu_beacon_mbss(struct sk_buff *rskb, struct sk_buff *skb,
 			if (!idx->bssid_index || idx->bssid_index > 31)
 				continue;
 
-			mbss->offset[idx->bssid_index] = cpu_to_le16(idx_ie -
-								     skb->data);
-			mbss->bitmap |= cpu_to_le32(BIT(idx->bssid_index));
+			fn(data, skb, sub_elem, idx_ie, idx->bssid_index);
 		}
 	}
+}
+
+static void
+mt7996_mcu_beacon_mbss_index(void *data, struct sk_buff *skb,
+			     const struct element *profile,
+			     const u8 *idx_ie, u8 bssid_index)
+{
+	struct bss_bcn_mbss_tlv *mbss = data;
+
+	mbss->offset[bssid_index] = cpu_to_le16(idx_ie - skb->data);
+	mbss->bitmap |= cpu_to_le32(BIT(bssid_index));
+}
+
+static void
+mt7996_mcu_beacon_mbss(struct sk_buff *rskb, struct sk_buff *skb,
+		       struct bss_bcn_content_tlv *bcn,
+		       struct ieee80211_mutable_offsets *offs)
+{
+	struct bss_bcn_mbss_tlv *mbss;
+	struct tlv *tlv;
+
+	tlv = mt7996_mcu_add_uni_tlv(rskb, UNI_BSS_INFO_BCN_MBSSID, sizeof(*mbss));
+
+	mbss = (struct bss_bcn_mbss_tlv *)tlv;
+	mbss->offset[0] = cpu_to_le16(offs->tim_offset);
+	mbss->bitmap = cpu_to_le32(1);
+
+	mt7996_mcu_beacon_mbss_walk(skb, offs, mt7996_mcu_beacon_mbss_index,
+				    mbss);
 }
 
 struct mt7996_bcn_crit_update {
@@ -6034,42 +6079,58 @@ mt7996_mcu_beacon_crit_update_keep(struct mt7996_dev *dev,
 }
 
 static void
+mt7996_mcu_beacon_attlm_profile(void *data, struct sk_buff *skb,
+				const struct element *profile,
+				const u8 *idx_ie, u8 bssid_index)
+{
+	struct bss_bcn_attlm_offset_tlv *attlm = data;
+	const struct element *elem;
+	u16 bitmap;
+
+	if (bssid_index >= BITS_PER_TYPE(attlm->non_tx_bitmap))
+		return;
+
+	elem = mt7996_mcu_beacon_attlm_find(profile->data, profile->datalen);
+	if (!elem)
+		return;
+
+	bitmap = le16_to_cpu(attlm->non_tx_bitmap) | BIT(bssid_index);
+	attlm->non_tx_bitmap = cpu_to_le16(bitmap);
+	attlm->non_tx_valid_id_bitmap[bssid_index] = BIT(0);
+	attlm->non_tx_offset[bssid_index][0] = cpu_to_le16((const u8 *)elem -
+							   skb->data);
+}
+
+static void
 mt7996_mcu_beacon_attlm(struct sk_buff *rskb, struct sk_buff *skb,
-			struct ieee80211_vif *vif,
+			struct ieee80211_bss_conf *link_conf,
 			struct ieee80211_mutable_offsets *offs)
 {
 	u16 tail_offset = offs->tim_offset + offs->tim_length;
 	struct bss_bcn_attlm_offset_tlv *attlm;
-	const struct element *elem;
+	const struct element *elem = NULL;
+	unsigned int len = rskb->len;
 	struct tlv *tlv;
 
-	if (!ieee80211_vif_is_mld(vif))
-		return;
+	tlv = mt7996_mcu_add_uni_tlv(rskb, UNI_BSS_INFO_BCN_ATTLM,
+				     sizeof(*attlm));
+	attlm = (struct bss_bcn_attlm_offset_tlv *)tlv;
 
-	/* the firmware counts the Expected Duration field down once the
-	 * mapping is established, which is when the Mapping Switch Time
-	 * field leaves the element
-	 */
-	for_each_element_extid(elem, WLAN_EID_EXT_TID_TO_LINK_MAPPING,
-			       skb->data + tail_offset,
-			       skb->len - tail_offset) {
-		const struct ieee80211_ttlm_elem *ttlm = (const void *)(elem->data + 1);
-
-		if (!ieee80211_tid_to_link_map_size_ok(elem->data + 1,
-						       elem->datalen - 1))
-			continue;
-
-		if ((ttlm->control & IEEE80211_TTLM_CONTROL_SWITCH_TIME_PRESENT) ||
-		    !(ttlm->control & IEEE80211_TTLM_CONTROL_EXPECTED_DUR_PRESENT))
-			continue;
-
-		tlv = mt7996_mcu_add_uni_tlv(rskb, UNI_BSS_INFO_BCN_ATTLM,
-					     sizeof(*attlm));
-		attlm = (struct bss_bcn_attlm_offset_tlv *)tlv;
+	if (ieee80211_vif_is_mld(link_conf->vif))
+		elem = mt7996_mcu_beacon_attlm_find(skb->data + tail_offset,
+						    skb->len - tail_offset);
+	if (elem) {
 		attlm->valid_id_bitmap = BIT(0);
 		attlm->offset[0] = cpu_to_le16((const u8 *)elem - skb->data);
-		return;
 	}
+
+	if (link_conf->bssid_indicator)
+		mt7996_mcu_beacon_mbss_walk(skb, offs,
+					    mt7996_mcu_beacon_attlm_profile,
+					    attlm);
+
+	if (!elem && !attlm->non_tx_bitmap)
+		skb_trim(rskb, len);
 }
 
 /* a nontransmitted BSS has no countdown of its own in the firmware */
@@ -7568,7 +7629,7 @@ mt7996_mcu_beacon_upload(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 	mt7996_mcu_beacon_partner_csa(dev, rskb, skb,
 				      (u8 *)bcn + sizeof(*bcn) + MT_TXD_SIZE,
 				      vif, link_conf, link, &offs, &pcsa, now);
-	mt7996_mcu_beacon_attlm(rskb, skb, vif, &offs);
+	mt7996_mcu_beacon_attlm(rskb, skb, link_conf, &offs);
 	mt7996_mcu_beacon_btwt(rskb, &offs);
 	mt7996_mcu_beacon_ml_reconf(dev, vif, link_conf, link, skb, &offs,
 				    &reconf);

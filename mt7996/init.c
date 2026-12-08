@@ -542,6 +542,7 @@ mt7996_init_wiphy(struct ieee80211_hw *hw, struct mtk_wed_device *wed)
 	wiphy_ext_feature_set(wiphy, NL80211_EXT_FEATURE_BEACON_CRIT_UPDATE);
 	wiphy_ext_feature_set(wiphy, NL80211_EXT_FEATURE_MBSSID_CRIT_UPDATE);
 	wiphy_ext_feature_set(wiphy, NL80211_EXT_FEATURE_AP_ADV_TTLM);
+	wiphy_ext_feature_set(wiphy, NL80211_EXT_FEATURE_MBSSID_ADV_TTLM);
 	wiphy_ext_feature_set(wiphy, NL80211_EXT_FEATURE_AP_NEG_TTLM);
 	wiphy_ext_feature_set(wiphy,
 			      NL80211_EXT_FEATURE_AP_REMOVAL_TIMER_OFFLOAD);
