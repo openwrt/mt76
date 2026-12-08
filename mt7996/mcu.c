@@ -6155,26 +6155,16 @@ mt7996_mcu_beacon_crit_update_keep(struct mt7996_dev *dev,
 }
 
 static void
-mt7996_mcu_beacon_attlm_profile(void *data, struct sk_buff *skb,
-				const struct element *profile,
-				const u8 *idx_ie, u8 bssid_index)
+mt7996_mcu_beacon_attlm_tlv(struct sk_buff *skb, u16 offset)
 {
-	struct bss_bcn_attlm_offset_tlv *attlm = data;
-	const struct element *elem;
-	u16 bitmap;
+	struct bss_bcn_attlm_offset_tlv *attlm;
+	struct tlv *tlv;
 
-	if (bssid_index >= BITS_PER_TYPE(attlm->non_tx_bitmap))
-		return;
-
-	elem = mt7996_mcu_beacon_attlm_find(profile->data, profile->datalen);
-	if (!elem)
-		return;
-
-	bitmap = le16_to_cpu(attlm->non_tx_bitmap) | BIT(bssid_index);
-	attlm->non_tx_bitmap = cpu_to_le16(bitmap);
-	attlm->non_tx_valid_id_bitmap[bssid_index] = BIT(0);
-	attlm->non_tx_offset[bssid_index][0] = cpu_to_le16((const u8 *)elem -
-							   skb->data);
+	tlv = mt7996_mcu_add_uni_tlv(skb, UNI_BSS_INFO_BCN_ATTLM,
+				     sizeof(*attlm));
+	attlm = (struct bss_bcn_attlm_offset_tlv *)tlv;
+	attlm->valid_id_bitmap = BIT(0);
+	attlm->offset[0] = cpu_to_le16(offset);
 }
 
 static void
@@ -6183,30 +6173,76 @@ mt7996_mcu_beacon_attlm(struct sk_buff *rskb, struct sk_buff *skb,
 			struct ieee80211_mutable_offsets *offs)
 {
 	u16 tail_offset = offs->tim_offset + offs->tim_length;
-	struct bss_bcn_attlm_offset_tlv *attlm;
-	const struct element *elem = NULL;
-	unsigned int len = rskb->len;
-	struct tlv *tlv;
+	const struct element *elem;
 
-	tlv = mt7996_mcu_add_uni_tlv(rskb, UNI_BSS_INFO_BCN_ATTLM,
-				     sizeof(*attlm));
-	attlm = (struct bss_bcn_attlm_offset_tlv *)tlv;
+	if (!ieee80211_vif_is_mld(link_conf->vif))
+		return;
 
-	if (ieee80211_vif_is_mld(link_conf->vif))
-		elem = mt7996_mcu_beacon_attlm_find(skb->data + tail_offset,
-						    skb->len - tail_offset);
-	if (elem) {
-		attlm->valid_id_bitmap = BIT(0);
-		attlm->offset[0] = cpu_to_le16((const u8 *)elem - skb->data);
-	}
+	elem = mt7996_mcu_beacon_attlm_find(skb->data + tail_offset,
+					    skb->len - tail_offset);
+	if (elem)
+		mt7996_mcu_beacon_attlm_tlv(rskb, (const u8 *)elem - skb->data);
+}
+
+struct mt7996_mcu_attlm_nontx {
+	struct mt7996_dev *dev;
+	struct ieee80211_bss_conf *tx_conf;
+	bool wait;
+};
+
+static void
+mt7996_mcu_beacon_attlm_profile(void *data, struct sk_buff *skb,
+				const struct element *profile,
+				const u8 *idx_ie, u8 bssid_index)
+{
+	struct mt7996_mcu_attlm_nontx *nontx = data;
+	struct mt7996_mbssid_link_data link_data = {
+		.tx_conf = nontx->tx_conf,
+		.bssid_index = bssid_index,
+	};
+	struct mt7996_dev *dev = nontx->dev;
+	const struct element *elem;
+	struct sk_buff *rskb;
+
+	elem = mt7996_mcu_beacon_attlm_find(profile->data, profile->datalen);
+	if (!elem)
+		return;
+
+	ieee80211_iterate_active_interfaces_atomic(mt76_hw(dev),
+						   IEEE80211_IFACE_ITER_RESUME_ALL,
+						   mt7996_mbssid_link_iter,
+						   &link_data);
+	if (!link_data.link)
+		return;
+
+	rskb = __mt7996_mcu_alloc_bss_req(&dev->mt76, &link_data.link->mt76,
+					  sizeof(struct bss_req_hdr) +
+					  sizeof(struct bss_bcn_attlm_offset_tlv));
+	if (IS_ERR(rskb))
+		return;
+
+	mt7996_mcu_beacon_attlm_tlv(rskb, (const u8 *)elem - skb->data);
+	mt76_mcu_skb_send_msg(&dev->mt76, rskb,
+			      MCU_WMWA_UNI_CMD(BSS_INFO_UPDATE), nontx->wait);
+}
+
+/* the firmware copies the non_tx entries to every band with the same own MAC */
+static void
+mt7996_mcu_beacon_attlm_nontx(struct mt7996_dev *dev,
+			      struct ieee80211_bss_conf *link_conf,
+			      struct sk_buff *skb,
+			      struct ieee80211_mutable_offsets *offs, bool wait)
+{
+	struct mt7996_mcu_attlm_nontx nontx = {
+		.dev = dev,
+		.tx_conf = link_conf,
+		.wait = wait,
+	};
 
 	if (link_conf->bssid_indicator)
 		mt7996_mcu_beacon_mbss_walk(skb, offs,
 					    mt7996_mcu_beacon_attlm_profile,
-					    attlm);
-
-	if (!elem && !attlm->non_tx_bitmap)
-		skb_trim(rskb, len);
+					    &nontx);
 }
 
 /* a nontransmitted BSS has no countdown of its own in the firmware */
@@ -7766,6 +7802,10 @@ mt7996_mcu_beacon_upload(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 			skb_trim(again, reconf_len);
 	}
 out:
+	/* stored offsets move with the TIM length of the next template */
+	if (enabled)
+		mt7996_mcu_beacon_attlm_nontx(dev, link_conf, skb, &offs,
+					      !started);
 	dev_kfree_skb(skb);
 	/* the templates of the partner links must reach the firmware before
 	 * the TBTT that takes this one, so the template that starts a removal
