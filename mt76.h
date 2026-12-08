@@ -410,6 +410,8 @@ struct mt76_wcid {
 	atomic_t non_aql_packets;
 	atomic_t tx_inflight;
 	unsigned long flags;
+	/* jiffies of the power save enter, 0 while awake */
+	unsigned long ps_start;
 
 	struct ewma_signal rssi;
 	int inactive_count;

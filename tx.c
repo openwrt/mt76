@@ -5,6 +5,8 @@
 
 #include "mt76.h"
 
+#define MT_TX_PS_GONE_TIMEOUT	HZ
+
 static int
 mt76_txq_get_qid(struct ieee80211_txq *txq)
 {
@@ -744,6 +746,36 @@ mt76_tx_ps_bufferable(struct sk_buff *skb)
 	return ieee80211_is_bufferable_mmpdu(skb);
 }
 
+static bool
+mt76_tx_disconnect_bufferable(struct mt76_dev *dev, struct mt76_wcid *wcid,
+			      struct sk_buff *skb)
+{
+	struct ieee80211_hdr *hdr = (struct ieee80211_hdr *)skb->data;
+	struct ieee80211_tx_info *info = IEEE80211_SKB_CB(skb);
+	struct ieee80211_vif *vif = info->control.vif;
+
+	return (dev->drv->drv_flags & MT_DRV_HW_PS_BUFFERING) && wcid->sta &&
+	       vif && vif->type == NL80211_IFTYPE_AP &&
+	       is_unicast_ether_addr(hdr->addr1) &&
+	       (ieee80211_is_deauth(hdr->frame_control) ||
+		ieee80211_is_disassoc(hdr->frame_control));
+}
+
+static int
+mt76_tx_disconnect_qid(struct mt76_wcid *wcid, struct sk_buff *skb)
+{
+	struct mt76_wcid *primary = mt76_wcid_primary(wcid);
+	unsigned long ps_start = READ_ONCE(primary->ps_start);
+
+	if (ps_start && time_after(jiffies, ps_start + MT_TX_PS_GONE_TIMEOUT) &&
+	    mt76_wcid_tx_held(wcid))
+		return MT_TXQ_PSD;
+
+	skb_set_queue_mapping(skb, IEEE80211_AC_BE);
+
+	return MT_TXQ_BE;
+}
+
 static int
 mt76_txq_schedule_pending_wcid(struct mt76_phy *phy, struct mt76_wcid *wcid,
 			       struct sk_buff_head *head)
@@ -762,12 +794,16 @@ mt76_txq_schedule_pending_wcid(struct mt76_phy *phy, struct mt76_wcid *wcid,
 
 		if ((dev->drv->drv_flags & MT_DRV_HW_MGMT_TXQ) &&
 		    !(info->flags & IEEE80211_TX_CTL_HW_80211_ENCAP) &&
-		    !ieee80211_is_data_present(hdr->frame_control) &&
-		    (!(wcid->tx_info & MT_WCID_TX_INFO_SET) ||
-		     !mt76_tx_ps_bufferable(skb) ||
-		     ieee80211_is_deauth(hdr->frame_control) ||
-		     head == &wcid->tx_offchannel))
-			qid = MT_TXQ_PSD;
+		    !ieee80211_is_data_present(hdr->frame_control)) {
+			if (!(wcid->tx_info & MT_WCID_TX_INFO_SET) ||
+			    !mt76_tx_ps_bufferable(skb) ||
+			    head == &wcid->tx_offchannel)
+				qid = MT_TXQ_PSD;
+			else if (mt76_tx_disconnect_bufferable(dev, wcid, skb))
+				qid = mt76_tx_disconnect_qid(wcid, skb);
+			else if (ieee80211_is_deauth(hdr->frame_control))
+				qid = MT_TXQ_PSD;
+		}
 
 		/* NAN unicast mgmt (NAFs) must stay on its AC queue: the
 		 * PSD path maps to the ALTX (force-TX) hardware queue,
@@ -937,11 +973,13 @@ void mt76_sta_ps_transition(struct mt76_dev *dev, struct mt76_wcid *wcid,
 			    bool ps)
 {
 	if (ps) {
-		set_bit(MT_WCID_FLAG_PS, &wcid->flags);
+		if (!test_and_set_bit(MT_WCID_FLAG_PS, &wcid->flags))
+			WRITE_ONCE(wcid->ps_start, jiffies | 1);
 		mt76_worker_schedule(&dev->tx_worker);
 		return;
 	}
 
+	WRITE_ONCE(wcid->ps_start, 0);
 	clear_bit(MT_WCID_FLAG_PS, &wcid->flags);
 	mt76_sta_txq_schedule(dev, wcid);
 }
