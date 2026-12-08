@@ -2540,6 +2540,8 @@ mt7996_mac_reset_sta_iter(void *data, struct ieee80211_sta *sta)
 
 void mt7996_mac_sta_ps_update(struct mt7996_dev *dev, struct mt7996_sta *msta)
 {
+	struct mt76_wcid *wcid = &msta->deflink.wcid;
+	unsigned long ps_start = 0;
 	bool dozing = false;
 	unsigned int link_id;
 
@@ -2557,8 +2559,11 @@ void mt7996_mac_sta_ps_update(struct mt7996_dev *dev, struct mt7996_sta *msta)
 	}
 	rcu_read_unlock();
 
-	mt76_wcid_tx_limit_set(&dev->mt76, &msta->deflink.wcid,
-			       dozing ? MT_PS_TX_LIMIT : 0);
+	if (dozing)
+		ps_start = READ_ONCE(wcid->ps_start) ?: jiffies | 1;
+	WRITE_ONCE(wcid->ps_start, ps_start);
+
+	mt76_wcid_tx_limit_set(&dev->mt76, wcid, dozing ? MT_PS_TX_LIMIT : 0);
 }
 
 void mt7996_mac_sta_ps_set(struct mt7996_dev *dev, struct mt76_wcid *wcid,
