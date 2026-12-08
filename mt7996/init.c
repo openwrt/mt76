@@ -550,7 +550,7 @@ mt7996_init_wiphy(struct ieee80211_hw *hw, struct mtk_wed_device *wed)
 	if (mt7996_has_sta_prof_cntdwn(dev))
 		wiphy_ext_feature_set(wiphy,
 				      NL80211_EXT_FEATURE_STA_PROF_CNTDWN);
-	if (is_mt7996(mdev))
+	if (mt7996_has_bcast_twt(dev))
 		wiphy_ext_feature_set(wiphy, NL80211_EXT_FEATURE_AP_BCAST_TWT);
 	if (mt7996_has_epcs(dev))
 		wiphy_ext_feature_set(wiphy, NL80211_EXT_FEATURE_AP_EPCS);
@@ -1550,7 +1550,7 @@ mt7996_init_he_caps(struct mt7996_phy *phy, enum nl80211_band band,
 	case NL80211_IFTYPE_AP:
 		he_cap_elem->mac_cap_info[0] |= IEEE80211_HE_MAC_CAP0_TWT_RES;
 		he_cap_elem->mac_cap_info[2] |= IEEE80211_HE_MAC_CAP2_BSR;
-		if (is_mt7996(phy->mt76->dev))
+		if (mt7996_has_bcast_twt(phy->dev))
 			he_cap_elem->mac_cap_info[2] |=
 				IEEE80211_HE_MAC_CAP2_BCAST_TWT;
 		he_cap_elem->mac_cap_info[4] |= IEEE80211_HE_MAC_CAP4_BQR;

@@ -1306,6 +1306,11 @@ static inline bool mt7996_has_sta_prof_cntdwn(struct mt7996_dev *dev)
 	return is_mt7996(&dev->mt76) || is_mt7992(&dev->mt76);
 }
 
+static inline bool mt7996_has_bcast_twt(struct mt7996_dev *dev)
+{
+	return is_mt7996(&dev->mt76) || is_mt7992(&dev->mt76);
+}
+
 void mt7996_mac_init(struct mt7996_dev *dev);
 void mt7996_mac_reset_counters(struct mt7996_phy *phy);
 void mt7996_mac_cca_stats_reset(struct mt7996_phy *phy);
