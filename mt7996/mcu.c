@@ -6762,7 +6762,7 @@ mt7996_mcu_beacon_reconf_start(struct mt7996_dev *dev,
  * of the template's link, so the time left runs from the TSF of that link,
  * in TBTTs of the link whose TSF gave the removal TBTT.
  */
-static void
+static noinline_for_stack void
 mt7996_mcu_beacon_reconf_resume(struct mt7996_dev *dev,
 				struct ieee80211_vif *vif,
 				struct ieee80211_bss_conf *link_conf,
