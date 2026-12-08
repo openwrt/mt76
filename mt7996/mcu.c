@@ -2829,6 +2829,42 @@ int mt7996_mcu_set_protection(struct mt7996_phy *phy, struct mt7996_vif_link *li
 				     MCU_WM_UNI_CMD(BSS_INFO_UPDATE), true);
 }
 
+static void
+mt7996_mcu_sta_eht_mld_tlv(struct mt7996_dev *dev, struct sk_buff *skb,
+			   struct ieee80211_sta *sta)
+{
+	struct sta_rec_eht_mld *eht_mld;
+	struct tlv *tlv;
+	int i;
+
+	tlv = mt76_connac_mcu_add_tlv(skb, STA_REC_EHT_MLD, sizeof(*eht_mld));
+	eht_mld = (struct sta_rec_eht_mld *)tlv;
+
+	for (i = 0; i < ARRAY_SIZE(eht_mld->str_cap); i++)
+		eht_mld->str_cap[i] = 0x7;
+
+	eht_mld->eml_cap = cpu_to_le16(sta->eml_cap);
+}
+
+static int mt7996_mcu_sta_eht_mld(struct mt7996_dev *dev,
+				  struct mt7996_vif_link *link,
+				  struct mt7996_sta_link *msta_link,
+				  struct ieee80211_sta *sta)
+{
+	struct sk_buff *skb;
+
+	skb = __mt76_connac_mcu_alloc_sta_req(&dev->mt76, &link->mt76,
+					      &msta_link->wcid,
+					      MT7996_STA_UPDATE_MAX_SIZE);
+	if (IS_ERR(skb))
+		return PTR_ERR(skb);
+
+	mt7996_mcu_sta_eht_mld_tlv(dev, skb, sta);
+
+	return mt76_mcu_skb_send_msg(&dev->mt76, skb,
+				     MCU_WMWA_UNI_CMD(STA_REC_UPDATE), true);
+}
+
 static int mt7996_mcu_sta_eml_op(struct mt7996_dev *dev,
 				 struct mt7996_vif_link *link,
 				 struct mt7996_sta_link *msta_link, u8 bands)
@@ -2889,6 +2925,12 @@ int mt7996_mcu_set_emlsr_mode(struct mt7996_dev *dev,
 				continue;
 
 			bands |= BIT(mphy->band_idx);
+		}
+
+		if (eml_params->control & IEEE80211_EML_CTRL_EMLSR_PARAM_UPDATE) {
+			ret = mt7996_mcu_sta_eht_mld(dev, link, msta_link, sta);
+			if (ret)
+				return ret;
 		}
 	}
 
@@ -5067,21 +5109,6 @@ int mt7996_mcu_set_peer_mld(struct mt7996_dev *dev, struct ieee80211_vif *vif,
 	}
 
 	return ret;
-}
-
-static void
-mt7996_mcu_sta_eht_mld_tlv(struct mt7996_dev *dev, struct sk_buff *skb,
-			   struct ieee80211_sta *sta)
-{
-	struct sta_rec_eht_mld *eht_mld;
-	struct tlv *tlv;
-	int i;
-
-	tlv = mt76_connac_mcu_add_tlv(skb, STA_REC_EHT_MLD, sizeof(*eht_mld));
-	eht_mld = (struct sta_rec_eht_mld *)tlv;
-
-	for (i = 0; i < ARRAY_SIZE(eht_mld->str_cap); i++)
-		eht_mld->str_cap[i] = 0x7;
 }
 
 int mt7996_mcu_add_sta(struct mt7996_dev *dev,
