@@ -504,6 +504,11 @@ struct mt7996_vif {
 	u16 attlm_disc_links;
 	u16 attlm_disc_off;
 	u16 attlm_disc_sync;
+	/* disabled links whose Beacon frames carry the profiles of a multiple
+	 * BSSID set
+	 */
+	u16 attlm_mbss_links;
+	u16 attlm_mbss_restart;
 	struct hrtimer attlm_end_timer;
 	/* the firmware drops the CSA or colour change countdown of a BSS
 	 * whose Beacon is off, so the driver finishes it on a stopped link
