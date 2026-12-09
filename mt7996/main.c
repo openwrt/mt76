@@ -3296,7 +3296,9 @@ static void mt7996_tx(struct ieee80211_hw *hw,
 		}
 	}
 
-	if (!mphy) {
+	/* the radar TX stop of the firmware does not hold the ALTX queue */
+	if (!mphy ||
+	    READ_ONCE(((struct mt7996_phy *)mphy->priv)->rdd_tx_paused)) {
 		ieee80211_free_txskb(hw, skb);
 		goto unlock;
 	}
