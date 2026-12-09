@@ -921,6 +921,12 @@ mt7996_sta_tx_queue_open(struct mt7996_sta *msta, u8 link_id, u8 ac)
 	u8 primary = mt7996_sta_tx_primary_get(msta);
 	u8 queue = 0;
 
+	if (READ_ONCE(msta->vif->quiet_links) & BIT(link_id))
+		return false;
+
+	if (!READ_ONCE(msta->neg_ttlm.valid))
+		return true;
+
 	if (secondary == primary)
 		queue = 2;
 	else if (link_id == secondary)
@@ -934,7 +940,8 @@ mt7996_sta_tx_queue_open(struct mt7996_sta *msta, u8 link_id, u8 ac)
  * station no link, and hostapd names none for the EAPOL frames of an
  * authorised MLO station without OCV. They may go on any link whose band
  * serves their queue; a frame with MT_TXD5_FL waits on a paused one, and
- * mt7996_get_tx_wcid() keeps its WLAN index in the firmware pair.
+ * mt7996_get_tx_wcid() keeps its WLAN index in the firmware pair. An MLD
+ * peer never gets a quiet link: with no other link, the frame gets none.
  */
 u8 mt7996_sta_tx_enabled_link_get(struct mt7996_sta *msta, u8 link_id, u8 ac)
 {
@@ -944,8 +951,7 @@ u8 mt7996_sta_tx_enabled_link_get(struct mt7996_sta *msta, u8 link_id, u8 ac)
 	unsigned int i;
 	u16 pair;
 
-	if (!READ_ONCE(msta->neg_ttlm.valid) ||
-	    mt7996_sta_tx_queue_open(msta, link_id, ac))
+	if (mt7996_sta_tx_queue_open(msta, link_id, ac))
 		return link_id;
 
 	pair = mt7996_sta_tx_pair_links(msta);
@@ -962,6 +968,10 @@ u8 mt7996_sta_tx_enabled_link_get(struct mt7996_sta *msta, u8 link_id, u8 ac)
 	for_each_set_bit(i, &links, IEEE80211_MLD_MAX_NUM_LINKS)
 		if (mt7996_sta_tx_queue_open(msta, i, ac))
 			return i;
+
+	if (msta->peer_mld_links &&
+	    (READ_ONCE(msta->vif->quiet_links) & BIT(link_id)))
+		return IEEE80211_LINK_UNSPECIFIED;
 
 	return link_id;
 }
@@ -1229,6 +1239,9 @@ int mt7996_tx_prepare_skb(struct mt76_dev *mdev, void *txwi_ptr,
 	} else if (msta && pae && !is_8023) {
 		link_id = mt7996_sta_tx_enabled_link_get(msta, wcid->link_id,
 							 skb_get_queue_mapping(tx_info->skb));
+		if (link_id == IEEE80211_LINK_UNSPECIFIED)
+			return MT76_TX_DROPPED;
+
 		fixed_link = mld_peer;
 	} else if (mld_peer && !is_8023) {
 		/* the link that mt7996_tx() took for a frame without data

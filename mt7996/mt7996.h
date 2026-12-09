@@ -475,6 +475,12 @@ struct mt7996_vif {
 	u8 mld_group_idx;
 	u8 mld_remap_idx;
 
+	/* links whose MLD peers are paused, under mt76_dev.mutex; the TX path
+	 * reads quiet_links without it
+	 */
+	u16 tx_blocked_links;
+	u16 quiet_links;
+
 	/* advertised TID-to-link mapping, under mt76_dev.lock; the TX path
 	 * reads attlm_stop_links without it
 	 */
@@ -999,6 +1005,12 @@ mt7996_sta_link_protected(struct mt7996_dev *dev, struct mt7996_sta *msta,
 		return NULL;
 
 	return mt76_dereference(msta->link[link_id], &dev->mt76);
+}
+
+/* a clear of pause reason 9 in the firmware loses this state */
+static inline bool mt7996_sta_ttlm_active(struct mt7996_sta *msta)
+{
+	return msta->neg_ttlm.valid || msta->vif->quiet_links;
 }
 
 #define mt7996_for_each_phy(dev, phy)					\

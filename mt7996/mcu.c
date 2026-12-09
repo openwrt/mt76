@@ -1707,7 +1707,7 @@ mt7996_mcu_mld_attlm_eht_sta_iter(void *priv, struct ieee80211_sta *sta)
 
 	mt7996_mcu_sta_eht_update(data->dev, data->vif, sta, data->eht_links);
 
-	if (data->ttlm && msta->neg_ttlm.valid)
+	if (data->ttlm && mt7996_sta_ttlm_active(msta))
 		mt7996_mcu_peer_mld_ttlm_req(data->dev, data->vif, sta,
 					     &msta->neg_ttlm);
 }
@@ -1875,7 +1875,7 @@ void mt7996_mcu_mld_attlm_work(struct work_struct *work)
 		 * the firmware and reach the firmware after its pause change
 		 */
 		data.vif = vif;
-		data.ttlm = resend;
+		data.ttlm = resend || (eht_pause && mvif->quiet_links);
 		data.eht_links = 0;
 		if (resend)
 			data.eht_links = vif->valid_links;
@@ -5091,10 +5091,13 @@ int mt7996_mcu_peer_mld_ttlm_req(struct mt7996_dev *dev,
 
 		req->enabled_link_bitmap |= cpu_to_le16(BIT(link_id));
 		req->link_to_wcid[link_id] = cpu_to_le16(msta_link->wcid.idx);
+		if (mvif->quiet_links & BIT(link_id))
+			continue;
+
 		for (tid = 0; tid < IEEE80211_TTLM_NUM_TIDS; tid++) {
-			if (ttlm->downlink[tid] & BIT(link_id))
+			if (!ttlm->valid || (ttlm->downlink[tid] & BIT(link_id)))
 				req->dl_tid_map[link_id] |= BIT(tid);
-			if (ttlm->uplink[tid] & BIT(link_id))
+			if (!ttlm->valid || (ttlm->uplink[tid] & BIT(link_id)))
 				req->ul_tid_map[link_id] |= BIT(tid);
 		}
 	}

@@ -712,6 +712,60 @@ mt7996_vif_links_destroy(struct mt7996_dev *dev, struct ieee80211_vif *vif,
 	}
 }
 
+struct mt7996_vif_quiet_data {
+	struct mt7996_dev *dev;
+	struct ieee80211_vif *vif;
+	u16 changed;
+};
+
+static void mt7996_vif_quiet_sta_iter(void *priv, struct ieee80211_sta *sta)
+{
+	struct mt7996_sta *msta = (struct mt7996_sta *)sta->drv_priv;
+	struct mt7996_vif_quiet_data *data = priv;
+	struct ieee80211_vif *vif = data->vif;
+	struct mt7996_dev *dev = data->dev;
+
+	if (msta->vif != (struct mt7996_vif *)vif->drv_priv || !sta->mlo ||
+	    !msta->peer_mld_links)
+		return;
+
+	if (mt7996_mac_sta_links(dev, vif, sta) & data->changed)
+		mt7996_mcu_peer_mld_ttlm_req(dev, vif, sta, &msta->neg_ttlm);
+}
+
+/* The firmware has no TX stop for one BSS, so the MLD peers of a quiet link
+ * are paused on its band. A peer that is not an MLD stays served.
+ */
+static void
+mt7996_vif_quiet_update(struct mt7996_dev *dev, struct ieee80211_vif *vif)
+{
+	struct mt7996_vif *mvif = (struct mt7996_vif *)vif->drv_priv;
+	struct mt7996_vif_quiet_data data = {
+		.dev = dev,
+		.vif = vif,
+	};
+	u16 quiet;
+
+	lockdep_assert_held(&dev->mt76.mutex);
+
+	quiet = mvif->tx_blocked_links;
+	data.changed = quiet ^ mvif->quiet_links;
+	if (!data.changed)
+		return;
+
+	WRITE_ONCE(mvif->quiet_links, quiet);
+	ieee80211_iterate_stations_mtx(mt76_hw(dev), mt7996_vif_quiet_sta_iter,
+				       &data);
+}
+
+/* the peers of the link are gone or go with it */
+static void
+mt7996_vif_quiet_link_clear(struct mt7996_vif *mvif, unsigned int link_id)
+{
+	mvif->tx_blocked_links &= ~BIT(link_id);
+	WRITE_ONCE(mvif->quiet_links, mvif->quiet_links & ~BIT(link_id));
+}
+
 void mt7996_vif_link_remove(struct mt76_phy *mphy, struct ieee80211_vif *vif,
 			    struct ieee80211_bss_conf *link_conf,
 			    struct mt76_vif_link *mlink)
@@ -729,6 +783,7 @@ void mt7996_vif_link_remove(struct mt76_phy *mphy, struct ieee80211_vif *vif,
 		mt7996_vif_link_destroy(phy, link, vif, link_conf);
 	} else {
 		mt76_cntdwn_clear(&mvif->link_info[link_id].cntdwn);
+		mt7996_vif_quiet_link_clear(mvif, link_id);
 		if (vif->type == NL80211_IFTYPE_AP)
 			mt7996_mcu_beacon_reconf_stop(phy->dev, vif, link_id,
 						      true);
@@ -1388,6 +1443,7 @@ static void
 mt7996_link_info_changed(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 			 struct ieee80211_bss_conf *info, u64 changed)
 {
+	struct mt7996_vif *mvif = (struct mt7996_vif *)vif->drv_priv;
 	struct mt7996_dev *dev = mt7996_hw_dev(hw);
 	struct mt7996_vif_link *link;
 	struct mt7996_phy *phy;
@@ -1468,6 +1524,15 @@ mt7996_link_info_changed(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 	    info->txpower != phy->txpower) {
 		phy->txpower = info->txpower;
 		mt7996_mcu_set_txpower_sku(phy);
+	}
+
+	if (changed & BSS_CHANGED_TX_BLOCKED) {
+		if (info->tx_blocked)
+			mvif->tx_blocked_links |= BIT(info->link_id);
+		else
+			mvif->tx_blocked_links &= ~BIT(info->link_id);
+
+		mt7996_vif_quiet_update(dev, vif);
 	}
 
 out:
@@ -2608,8 +2673,10 @@ mt7996_mac_sta_event(struct mt7996_dev *dev, struct ieee80211_vif *vif,
 		 */
 		mt7996_mac_sta_links_ps_leave(dev, vif, sta,
 					      mt7996_mac_sta_links(dev, vif, sta));
-		/* the firmware of a hardware restart lost the mapping */
-		if (sta->mlo && msta->neg_ttlm.valid)
+		/* PEER_MLD_INFO cleared the mapping, and the firmware of a
+		 * hardware restart lost it
+		 */
+		if (sta->mlo && mt7996_sta_ttlm_active(msta))
 			mt7996_mcu_peer_mld_ttlm_req(dev, vif, sta,
 						     &msta->neg_ttlm);
 		break;
@@ -2923,6 +2990,8 @@ mt7996_mac_sta_change_links(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 			    struct ieee80211_sta *sta, u16 old_links,
 			    u16 new_links)
 {
+	struct mt7996_vif *mvif = (struct mt7996_vif *)vif->drv_priv;
+	struct mt7996_sta *msta = (struct mt7996_sta *)sta->drv_priv;
 	struct mt7996_dev *dev = mt7996_hw_dev(hw);
 	unsigned long add = new_links & ~old_links;
 	unsigned long rem = old_links & ~new_links;
@@ -2943,6 +3012,8 @@ mt7996_mac_sta_change_links(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 		mt7996_mac_sta_links_reset(dev, vif, sta, add);
 		mt7996_mac_sta_remove_links(dev, vif, sta, add, false);
 		mt7996_mac_sta_links_sync(dev, vif, sta, new_links & ~add, 0);
+	} else if (msta->peer_mld_links && (mvif->quiet_links & add)) {
+		mt7996_mcu_peer_mld_ttlm_req(dev, vif, sta, &msta->neg_ttlm);
 	}
 
 out:
@@ -3104,6 +3175,10 @@ static void mt7996_tx(struct ieee80211_hw *hw,
 		if (msta)
 			link_id = mt7996_sta_tx_enabled_link_get(msta, link_id,
 								 skb_get_queue_mapping(skb));
+		if (link_id == IEEE80211_LINK_UNSPECIFIED) {
+			ieee80211_free_txskb(hw, skb);
+			goto unlock;
+		}
 	}
 
 	if (mvif) {
