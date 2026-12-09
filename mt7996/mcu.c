@@ -1707,7 +1707,10 @@ mt7996_mcu_mld_attlm_eht_sta_iter(void *priv, struct ieee80211_sta *sta)
 
 	mt7996_mcu_sta_eht_update(data->dev, data->vif, sta, data->eht_links);
 
-	if (data->ttlm && mt7996_sta_ttlm_active(msta))
+	/* a torn down mapping can leave pause reason 9 where the start
+	 * actions of the firmware did not run
+	 */
+	if (data->ttlm && msta->peer_mld_links)
 		mt7996_mcu_peer_mld_ttlm_req(data->dev, data->vif, sta,
 					     &msta->neg_ttlm);
 }
