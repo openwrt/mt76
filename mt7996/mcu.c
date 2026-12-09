@@ -5060,6 +5060,7 @@ int mt7996_mcu_peer_mld_ttlm_req(struct mt7996_dev *dev,
 				 const struct ieee80211_neg_ttlm *ttlm)
 {
 	struct peer_mld_req_hdr hdr = { .fw_mld_idx = cpu_to_le16(0xff) };
+	struct mt7996_vif *mvif = (struct mt7996_vif *)vif->drv_priv;
 	struct mt7996_sta *msta = (struct mt7996_sta *)sta->drv_priv;
 	unsigned long links = mt7996_mac_sta_links(dev, vif, sta);
 	struct mt7996_sta_link *msta_link;
@@ -5067,6 +5068,9 @@ int mt7996_mcu_peer_mld_ttlm_req(struct mt7996_dev *dev,
 	unsigned int link_id, tid;
 	struct sk_buff *skb;
 	struct tlv *tlv;
+
+	/* each map ends pause reason 10 of an advertised mapping on its link */
+	links &= ~mt7996_mcu_mld_attlm_paused_links(dev, mvif);
 
 	memcpy(hdr.peer_mld_addr, sta->addr, ETH_ALEN);
 
