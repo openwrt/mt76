@@ -2881,6 +2881,31 @@ void mt76_rx_beacon(struct mt76_phy *phy, struct sk_buff *skb)
 }
 EXPORT_SYMBOL_GPL(mt76_rx_beacon);
 
+/* a monitored link that is not in a channel switch shows that the AP MLD is
+ * still there
+ */
+static bool mt76_beacon_mon_partner(struct ieee80211_vif *vif,
+				    struct mt76_vif_data *mvif, int link_id)
+{
+	unsigned long links = vif->active_links & ~BIT(link_id);
+	int i;
+
+	for_each_set_bit(i, &links, IEEE80211_MLD_MAX_NUM_LINKS) {
+		struct ieee80211_bss_conf *link_conf;
+		struct mt76_vif_link *mlink;
+
+		mlink = rcu_dereference(mvif->link[i]);
+		if (!mlink || !READ_ONCE(mlink->beacon_mon_interval))
+			continue;
+
+		link_conf = rcu_dereference(vif->link_conf[i]);
+		if (link_conf && !link_conf->csa_active)
+			return true;
+	}
+
+	return false;
+}
+
 static void mt76_beacon_mon_iter(void *data, u8 *mac,
 				 struct ieee80211_vif *vif)
 {
@@ -2893,6 +2918,7 @@ static void mt76_beacon_mon_iter(void *data, u8 *mac,
 		return;
 
 	for (link_id = 0; link_id < IEEE80211_MLD_MAX_NUM_LINKS; link_id++) {
+		struct ieee80211_bss_conf *link_conf;
 		u16 interval;
 
 		mlink = rcu_dereference(mvif->link[link_id]);
@@ -2907,6 +2933,11 @@ static void mt76_beacon_mon_iter(void *data, u8 *mac,
 			continue;
 
 		if (mt76_vif_link_phy(mlink) != phy)
+			continue;
+
+		link_conf = rcu_dereference(vif->link_conf[link_id]);
+		if (link_conf && link_conf->csa_active &&
+		    mt76_beacon_mon_partner(vif, mvif, link_id))
 			continue;
 
 		if (time_after(jiffies,
