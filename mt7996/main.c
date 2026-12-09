@@ -1063,7 +1063,8 @@ int mt7996_set_channel(struct mt76_phy *mphy)
 	mt7996_dfs_set_radar_required(phy);
 
 	if (!mphy->offchannel && mphy->chanctx &&
-	    !mt7996_chandef_unavailable(mphy->hw->wiphy, &mphy->chandef)) {
+	    !mt7996_chandef_unavailable(mphy->hw->wiphy, &mphy->chandef) &&
+	    mt76_phy_dfs_state(mphy) != MT_DFS_STATE_CAC) {
 		ret = mt7996_mcu_rdd_resume_tx(phy);
 		if (ret)
 			dev_warn_once(phy->dev->mt76.dev,
@@ -1561,7 +1562,13 @@ mt7996_post_channel_switch(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 
 	ieee80211_iterate_stations_mtx(hw, mt7996_mcu_update_sta_rec_bw, link);
 
-	ret = mt7996_mcu_rdd_resume_tx(phy);
+	/* a CAC after a channel switch ends with no new channel context */
+	ret = mt7996_dfs_init_radar_detector(phy);
+	if (ret)
+		goto out;
+
+	if (phy->mt76->dfs_state != MT_DFS_STATE_CAC)
+		ret = mt7996_mcu_rdd_resume_tx(phy);
 
 out:
 	mutex_unlock(&dev->mt76.mutex);
