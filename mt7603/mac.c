@@ -1796,6 +1796,7 @@ static void
 mt7603_false_cca_check(struct mt7603_dev *dev)
 {
 	int pd_cck, pd_ofdm, mdrdy_cck, mdrdy_ofdm;
+	int limit = -100 + dev->sensitivity_limit;
 	int false_cca;
 	int min_signal;
 	u32 val;
@@ -1823,11 +1824,11 @@ mt7603_false_cca_check(struct mt7603_dev *dev)
 		goto out;
 	}
 
-	min_signal -= 15;
+	min_signal = min(min_signal - 15, limit);
 
 	false_cca = dev->false_cca_ofdm + dev->false_cca_cck;
-	if (false_cca > 600 &&
-	    dev->sensitivity < -100 + dev->sensitivity_limit) {
+	/* 0 is the default gain, below the first step to -92 dBm */
+	if (false_cca > 600 && (dev->sensitivity ?: -100) < limit) {
 		if (!dev->sensitivity)
 			dev->sensitivity = -92;
 		else
@@ -1843,7 +1844,7 @@ mt7603_false_cca_check(struct mt7603_dev *dev)
 	}
 
 	if (dev->sensitivity && dev->sensitivity > min_signal) {
-		dev->sensitivity = min_signal;
+		dev->sensitivity = min_signal < -100 ? 0 : min_signal;
 		dev->last_cca_adj = jiffies;
 	}
 
