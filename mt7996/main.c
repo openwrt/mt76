@@ -716,6 +716,7 @@ struct mt7996_vif_quiet_data {
 	struct mt7996_dev *dev;
 	struct ieee80211_vif *vif;
 	u16 changed;
+	bool teardown;
 };
 
 static void mt7996_vif_quiet_sta_iter(void *priv, struct ieee80211_sta *sta)
@@ -723,32 +724,45 @@ static void mt7996_vif_quiet_sta_iter(void *priv, struct ieee80211_sta *sta)
 	struct mt7996_sta *msta = (struct mt7996_sta *)sta->drv_priv;
 	struct mt7996_vif_quiet_data *data = priv;
 	struct ieee80211_vif *vif = data->vif;
+	struct mt7996_vif *mvif = (struct mt7996_vif *)vif->drv_priv;
 	struct mt7996_dev *dev = data->dev;
 
-	if (msta->vif != (struct mt7996_vif *)vif->drv_priv || !sta->mlo ||
-	    !msta->peer_mld_links)
+	if (msta->vif != mvif)
 		return;
 
-	if (mt7996_mac_sta_links(dev, vif, sta) & data->changed)
+	if (!sta->mlo) {
+		if (vif->type == NL80211_IFTYPE_STATION &&
+		    (data->changed & BIT(msta->deflink_id)))
+			mt76_wcid_tx_hold_set(&dev->mt76, &msta->deflink.wcid,
+					      mvif->quiet_links &
+					      BIT(msta->deflink_id));
+		return;
+	}
+
+	if (!data->teardown && msta->peer_mld_links &&
+	    (mt7996_mac_sta_links(dev, vif, sta) & data->changed))
 		mt7996_mcu_peer_mld_ttlm_req(dev, vif, sta, &msta->neg_ttlm);
 }
 
 /* The firmware has no TX stop for one BSS, so the MLD peers of a quiet link
- * are paused on its band. A peer that is not an MLD stays served.
+ * are paused on its band. Of the other peers, only the AP of a station
+ * interface is held.
  */
 static void
-mt7996_vif_quiet_update(struct mt7996_dev *dev, struct ieee80211_vif *vif)
+__mt7996_vif_quiet_update(struct mt7996_dev *dev, struct ieee80211_vif *vif,
+			  bool teardown)
 {
 	struct mt7996_vif *mvif = (struct mt7996_vif *)vif->drv_priv;
 	struct mt7996_vif_quiet_data data = {
 		.dev = dev,
 		.vif = vif,
+		.teardown = teardown,
 	};
 	u16 quiet;
 
 	lockdep_assert_held(&dev->mt76.mutex);
 
-	quiet = mvif->tx_blocked_links;
+	quiet = mvif->csa_quiet_links | mvif->tx_blocked_links;
 	data.changed = quiet ^ mvif->quiet_links;
 	if (!data.changed)
 		return;
@@ -758,12 +772,36 @@ mt7996_vif_quiet_update(struct mt7996_dev *dev, struct ieee80211_vif *vif)
 				       &data);
 }
 
-/* the peers of the link are gone or go with it */
 static void
-mt7996_vif_quiet_link_clear(struct mt7996_vif *mvif, unsigned int link_id)
+mt7996_vif_quiet_update(struct mt7996_dev *dev, struct ieee80211_vif *vif)
 {
+	__mt7996_vif_quiet_update(dev, vif, false);
+}
+
+/* the MLD peers of the link are gone or go with it */
+static void
+mt7996_vif_quiet_link_clear(struct mt7996_dev *dev, struct ieee80211_vif *vif,
+			    unsigned int link_id)
+{
+	struct mt7996_vif *mvif = (struct mt7996_vif *)vif->drv_priv;
+
+	mvif->csa_quiet_links &= ~BIT(link_id);
 	mvif->tx_blocked_links &= ~BIT(link_id);
-	WRITE_ONCE(mvif->quiet_links, mvif->quiet_links & ~BIT(link_id));
+	__mt7996_vif_quiet_update(dev, vif, true);
+}
+
+static void
+mt7996_vif_csa_quiet_set(struct mt7996_dev *dev, struct ieee80211_vif *vif,
+			 unsigned int link_id, bool quiet)
+{
+	struct mt7996_vif *mvif = (struct mt7996_vif *)vif->drv_priv;
+
+	if (quiet)
+		mvif->csa_quiet_links |= BIT(link_id);
+	else
+		mvif->csa_quiet_links &= ~BIT(link_id);
+
+	mt7996_vif_quiet_update(dev, vif);
 }
 
 void mt7996_vif_link_remove(struct mt76_phy *mphy, struct ieee80211_vif *vif,
@@ -783,7 +821,7 @@ void mt7996_vif_link_remove(struct mt76_phy *mphy, struct ieee80211_vif *vif,
 		mt7996_vif_link_destroy(phy, link, vif, link_conf);
 	} else {
 		mt76_cntdwn_clear(&mvif->link_info[link_id].cntdwn);
-		mt7996_vif_quiet_link_clear(mvif, link_id);
+		mt7996_vif_quiet_link_clear(phy->dev, vif, link_id);
 		if (vif->type == NL80211_IFTYPE_AP)
 			mt7996_mcu_beacon_reconf_stop(phy->dev, vif, link_id,
 						      true);
@@ -1571,9 +1609,47 @@ mt7996_post_channel_switch(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 		ret = mt7996_mcu_rdd_resume_tx(phy);
 
 out:
+	mt7996_vif_csa_quiet_set(dev, vif, link_conf->link_id, false);
 	mutex_unlock(&dev->mt76.mutex);
 
 	return ret;
+}
+
+static int
+mt7996_pre_channel_switch(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
+			  struct ieee80211_channel_switch *ch_switch)
+{
+	struct mt7996_dev *dev = mt7996_hw_dev(hw);
+
+	/* mac80211 ends the switch of an inactive link with no driver call */
+	if (!ieee80211_vif_link_active(vif, ch_switch->link_id))
+		return 0;
+
+	mutex_lock(&dev->mt76.mutex);
+	mt7996_vif_csa_quiet_set(dev, vif, ch_switch->link_id,
+				 ch_switch->block_tx);
+	mutex_unlock(&dev->mt76.mutex);
+
+	return 0;
+}
+
+static void
+mt7996_channel_switch_rx_beacon(struct ieee80211_hw *hw,
+				struct ieee80211_vif *vif,
+				struct ieee80211_channel_switch *ch_switch)
+{
+	mt7996_pre_channel_switch(hw, vif, ch_switch);
+}
+
+static void
+mt7996_abort_channel_switch(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
+			    struct ieee80211_bss_conf *link_conf)
+{
+	struct mt7996_dev *dev = mt7996_hw_dev(hw);
+
+	mutex_lock(&dev->mt76.mutex);
+	mt7996_vif_csa_quiet_set(dev, vif, link_conf->link_id, false);
+	mutex_unlock(&dev->mt76.mutex);
 }
 
 static void
@@ -4812,7 +4888,10 @@ const struct ieee80211_ops mt7996_ops = {
 	.cancel_remain_on_channel = mt76_cancel_remain_on_channel,
 	.release_buffered_frames = mt76_release_buffered_frames,
 	.get_txpower = mt7996_get_txpower,
+	.pre_channel_switch = mt7996_pre_channel_switch,
 	.post_channel_switch = mt7996_post_channel_switch,
+	.abort_channel_switch = mt7996_abort_channel_switch,
+	.channel_switch_rx_beacon = mt7996_channel_switch_rx_beacon,
 	.get_stats = mt7996_get_stats,
 	.get_et_sset_count = mt7996_get_et_sset_count,
 	.get_et_stats = mt7996_get_et_stats,

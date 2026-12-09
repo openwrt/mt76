@@ -478,6 +478,7 @@ struct mt7996_vif {
 	/* links whose MLD peers are paused, under mt76_dev.mutex; the TX path
 	 * reads quiet_links without it
 	 */
+	u16 csa_quiet_links;
 	u16 tx_blocked_links;
 	u16 quiet_links;
 
