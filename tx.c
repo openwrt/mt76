@@ -585,7 +585,8 @@ mt76_wcid_tx_held(struct mt76_wcid *wcid)
 	u16 limit;
 
 	wcid = mt76_wcid_primary(wcid);
-	if (atomic_read(&wcid->non_aql_packets) >= MT_MAX_NON_AQL_PKT)
+	if (test_bit(MT_WCID_FLAG_TX_HOLD, &wcid->flags) ||
+	    atomic_read(&wcid->non_aql_packets) >= MT_MAX_NON_AQL_PKT)
 		return true;
 
 	limit = READ_ONCE(wcid->tx_inflight_limit);
@@ -869,7 +870,9 @@ void mt76_txq_schedule_pending(struct mt76_phy *phy)
 		spin_unlock(&dev->tx_lock);
 		if (ret >= 0)
 			ret = mt76_txq_schedule_pending_wcid(phy, wcid, &wcid->tx_offchannel);
-		if (ret >= 0 && !phy->offchannel)
+		if (ret >= 0 && !phy->offchannel &&
+		    !test_bit(MT_WCID_FLAG_TX_HOLD,
+			      &mt76_wcid_primary(wcid)->flags))
 			ret = mt76_txq_schedule_pending_wcid(phy, wcid, &wcid->tx_pending);
 		spin_lock(&dev->tx_lock);
 
@@ -1005,6 +1008,20 @@ void mt76_wcid_tx_limit_set(struct mt76_dev *dev, struct mt76_wcid *wcid,
 		mt76_sta_txq_schedule(dev, wcid);
 }
 EXPORT_SYMBOL_GPL(mt76_wcid_tx_limit_set);
+
+void mt76_wcid_tx_hold_set(struct mt76_dev *dev, struct mt76_wcid *wcid,
+			   bool hold)
+{
+	wcid = mt76_wcid_primary(wcid);
+	if (hold) {
+		set_bit(MT_WCID_FLAG_TX_HOLD, &wcid->flags);
+		return;
+	}
+
+	if (test_and_clear_bit(MT_WCID_FLAG_TX_HOLD, &wcid->flags))
+		mt76_sta_txq_schedule(dev, wcid);
+}
+EXPORT_SYMBOL_GPL(mt76_wcid_tx_hold_set);
 
 void mt76_wake_tx_queue(struct ieee80211_hw *hw, struct ieee80211_txq *txq)
 {
