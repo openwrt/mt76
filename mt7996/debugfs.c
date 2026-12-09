@@ -1602,9 +1602,8 @@ void mt7996_link_sta_add_debugfs(struct ieee80211_hw *hw, struct ieee80211_vif *
 				 struct dentry *dir)
 {
 	debugfs_create_file("fixed_rate", 0600, dir, link_sta, &fops_fixed_rate);
-	if (mt7996_has_epcs(mt7996_hw_dev(hw)))
-		debugfs_create_file("epcs", 0400, dir, link_sta,
-				    &mt7996_link_sta_epcs_fops);
+	debugfs_create_file("epcs", 0400, dir, link_sta,
+			    &mt7996_link_sta_epcs_fops);
 }
 
 #endif

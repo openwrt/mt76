@@ -1296,11 +1296,6 @@ static inline bool mt7996_has_ext_eeprom(struct mt7996_dev *dev)
 	return !is_mt7996(&dev->mt76);
 }
 
-static inline bool mt7996_has_epcs(struct mt7996_dev *dev)
-{
-	return is_mt7996(&dev->mt76) || is_mt7992(&dev->mt76);
-}
-
 static inline bool mt7996_has_sta_prof_cntdwn(struct mt7996_dev *dev)
 {
 	return is_mt7996(&dev->mt76) || is_mt7992(&dev->mt76);

@@ -552,8 +552,7 @@ mt7996_init_wiphy(struct ieee80211_hw *hw, struct mtk_wed_device *wed)
 				      NL80211_EXT_FEATURE_STA_PROF_CNTDWN);
 	if (mt7996_has_bcast_twt(dev))
 		wiphy_ext_feature_set(wiphy, NL80211_EXT_FEATURE_AP_BCAST_TWT);
-	if (mt7996_has_epcs(dev))
-		wiphy_ext_feature_set(wiphy, NL80211_EXT_FEATURE_AP_EPCS);
+	wiphy_ext_feature_set(wiphy, NL80211_EXT_FEATURE_AP_EPCS);
 
 	if (mt7996_eeprom_has_background_radar(dev) &&
 	    (!mdev->dev->of_node ||
@@ -1750,12 +1749,10 @@ mt7996_init_eht_caps(struct mt7996_phy *phy, enum nl80211_band band,
 	if (iftype != NL80211_IFTYPE_AP)
 		return;
 
-	if (mt7996_has_epcs(phy->dev)) {
-		eht_cap_elem->mac_cap_info[0] |=
-			IEEE80211_EHT_MAC_CAP0_EPCS_PRIO_ACCESS;
-		eht_cap_elem->mac_cap_info[1] |=
-			IEEE80211_EHT_MAC_CAP1_UNSOL_EPCS_PRIO_ACCESS;
-	}
+	eht_cap_elem->mac_cap_info[0] |=
+		IEEE80211_EHT_MAC_CAP0_EPCS_PRIO_ACCESS;
+	eht_cap_elem->mac_cap_info[1] |=
+		IEEE80211_EHT_MAC_CAP1_UNSOL_EPCS_PRIO_ACCESS;
 
 	eht_cap_elem->phy_cap_info[3] |=
 		IEEE80211_EHT_PHY_CAP3_TRIG_SU_BF_FDBK |
