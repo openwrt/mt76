@@ -532,6 +532,14 @@ mt76_txq_stopped(struct mt76_queue *q)
 	       q->queued + MT_TXQ_FREE_THR >= q->ndesc;
 }
 
+static bool
+mt76_wcid_tx_held(struct mt76_wcid *wcid)
+{
+	wcid = mt76_wcid_primary(wcid);
+	return test_bit(MT_WCID_FLAG_TX_HOLD, &wcid->flags) ||
+	       atomic_read(&wcid->non_aql_packets) >= MT_MAX_NON_AQL_PKT;
+}
+
 static int
 mt76_txq_send_burst(struct mt76_phy *phy, struct mt76_queue *q,
 		    struct mt76_txq *mtxq, struct mt76_wcid *wcid)
@@ -552,8 +560,7 @@ mt76_txq_send_burst(struct mt76_phy *phy, struct mt76_queue *q,
 			return 0;
 	}
 
-	if (atomic_read(&mt76_wcid_primary(wcid)->non_aql_packets) >=
-	    MT_MAX_NON_AQL_PKT)
+	if (mt76_wcid_tx_held(wcid))
 		return 0;
 
 	skb = mt76_txq_dequeue(phy, mtxq);
@@ -662,8 +669,7 @@ mt76_txq_schedule_list(struct mt76_phy *phy, enum mt76_txq_id qid)
 			continue;
 		}
 
-		if (atomic_read(&mt76_wcid_primary(wcid)->non_aql_packets) >=
-		    MT_MAX_NON_AQL_PKT)
+		if (mt76_wcid_tx_held(wcid))
 			continue;
 		if (dev->queue_ops->tx_cleanup &&
 		    q->queued + 2 * MT_TXQ_FREE_THR >= q->ndesc) {
@@ -811,7 +817,9 @@ void mt76_txq_schedule_pending(struct mt76_phy *phy)
 		spin_unlock(&dev->tx_lock);
 		if (ret >= 0)
 			ret = mt76_txq_schedule_pending_wcid(phy, wcid, &wcid->tx_offchannel);
-		if (ret >= 0 && !phy->offchannel)
+		if (ret >= 0 && !phy->offchannel &&
+		    !test_bit(MT_WCID_FLAG_TX_HOLD,
+			      &mt76_wcid_primary(wcid)->flags))
 			ret = mt76_txq_schedule_pending_wcid(phy, wcid, &wcid->tx_pending);
 		spin_lock(&dev->tx_lock);
 
@@ -918,22 +926,13 @@ void mt76_stop_tx_queues(struct mt76_phy *phy, struct ieee80211_sta *sta,
 }
 EXPORT_SYMBOL_GPL(mt76_stop_tx_queues);
 
-void mt76_sta_ps_transition(struct mt76_dev *dev, struct mt76_wcid *wcid,
-			    bool ps)
+static void
+mt76_sta_txq_schedule(struct mt76_dev *dev, struct mt76_wcid *wcid)
 {
-	struct ieee80211_sta *sta;
+	struct ieee80211_sta *sta = wcid_to_sta(wcid);
 	struct ieee80211_hw *hw;
 	int i;
 
-	if (ps) {
-		set_bit(MT_WCID_FLAG_PS, &wcid->flags);
-		mt76_worker_schedule(&dev->tx_worker);
-		return;
-	}
-
-	clear_bit(MT_WCID_FLAG_PS, &wcid->flags);
-
-	sta = wcid_to_sta(wcid);
 	if (!sta)
 		return;
 
@@ -943,7 +942,34 @@ void mt76_sta_ps_transition(struct mt76_dev *dev, struct mt76_wcid *wcid,
 			ieee80211_schedule_txq(hw, sta->txq[i]);
 	mt76_worker_schedule(&dev->tx_worker);
 }
+
+void mt76_sta_ps_transition(struct mt76_dev *dev, struct mt76_wcid *wcid,
+			    bool ps)
+{
+	if (ps) {
+		set_bit(MT_WCID_FLAG_PS, &wcid->flags);
+		mt76_worker_schedule(&dev->tx_worker);
+		return;
+	}
+
+	clear_bit(MT_WCID_FLAG_PS, &wcid->flags);
+	mt76_sta_txq_schedule(dev, wcid);
+}
 EXPORT_SYMBOL_GPL(mt76_sta_ps_transition);
+
+void mt76_wcid_tx_hold_set(struct mt76_dev *dev, struct mt76_wcid *wcid,
+			   bool hold)
+{
+	wcid = mt76_wcid_primary(wcid);
+	if (hold) {
+		set_bit(MT_WCID_FLAG_TX_HOLD, &wcid->flags);
+		return;
+	}
+
+	if (test_and_clear_bit(MT_WCID_FLAG_TX_HOLD, &wcid->flags))
+		mt76_sta_txq_schedule(dev, wcid);
+}
+EXPORT_SYMBOL_GPL(mt76_wcid_tx_hold_set);
 
 void mt76_wake_tx_queue(struct ieee80211_hw *hw, struct ieee80211_txq *txq)
 {
