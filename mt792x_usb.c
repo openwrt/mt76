@@ -533,6 +533,13 @@ void mt792xu_disconnect(struct usb_interface *usb_intf)
 	if (!is_connac2(&dev->mt76))
 		mt792x_reset_vif_work_cancel(dev);
 	mt792xu_cleanup(dev);
+
+	/* The RX path is stopped, so no coredump event can queue the work
+	 * again.
+	 */
+	cancel_delayed_work_sync(&dev->coredump.work);
+	skb_queue_purge(&dev->coredump.msg_list);
+
 	set_bit(MT76_REMOVED, &dev->mphy.state);
 
 	usb_set_intfdata(usb_intf, NULL);
