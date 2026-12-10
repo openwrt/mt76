@@ -36,13 +36,12 @@ static void mt792xu_reset_work(struct work_struct *work)
 
 static void mt792xu_queue_usb_reset(struct mt792x_dev *dev, int err)
 {
-	if (!atomic_xchg(&dev->usb_reset_pending, 1)) {
+	/* schedule_work() fails once the teardown has disabled the work */
+	if (!atomic_xchg(&dev->usb_reset_pending, 1) &&
+	    schedule_work(&dev->usb_reset_work))
 		dev_warn(dev->mt76.dev,
 			 "USB transport access failed (%d), queueing device reset\n",
 			 err);
-
-		schedule_work(&dev->usb_reset_work);
-	}
 }
 
 static u32 mt792xu_bus_hung_rr(struct mt76_dev *mdev, u32 offset)
@@ -108,7 +107,10 @@ EXPORT_SYMBOL_GPL(mt792xu_reset_work_init);
 
 void mt792xu_reset_work_cleanup(struct mt792x_dev *dev)
 {
-	cancel_work_sync(&dev->usb_reset_work);
+	/* Every caller is tearing the device down. A control request that
+	 * fails from here on must not queue the work again.
+	 */
+	disable_work_sync(&dev->usb_reset_work);
 	atomic_set(&dev->usb_reset_pending, 0);
 }
 EXPORT_SYMBOL_GPL(mt792xu_reset_work_cleanup);
