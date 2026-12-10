@@ -3855,6 +3855,7 @@ __mt7925_mcu_set_clc(struct mt792x_dev *dev, u8 *alpha2,
 		.idx = idx,
 		.env = env_cap,
 	};
+	u32 seg_len, seg_offset;
 	int ret, valid_cnt = 0;
 	u8 *pos, *last_pos;
 
@@ -3878,15 +3879,17 @@ __mt7925_mcu_set_clc(struct mt792x_dev *dev, u8 *alpha2,
 		memcpy(req.alpha2, rule->alpha2, 2);
 		memcpy(req.type, rule->type, 2);
 
-		req.size = cpu_to_le16(seg->len);
-		req.len = cpu_to_le16(sizeof(req) + seg->len - 4);
+		seg_len = le32_to_cpu(seg->len);
+		seg_offset = le32_to_cpu(seg->offset);
+		req.size = cpu_to_le16(seg_len);
+		req.len = cpu_to_le16(sizeof(req) + seg_len - 4);
 		dev->phy.clc_chan_conf = clc->ver == 1 ? 0xff : rule->flag;
 		skb = __mt76_mcu_msg_alloc(&dev->mt76, &req,
 					   le16_to_cpu(req.size) + sizeof(req),
 					   sizeof(req), GFP_KERNEL);
 		if (!skb)
 			return -ENOMEM;
-		skb_put_data(skb, clc->data + seg->offset, seg->len);
+		skb_put_data(skb, clc->data + seg_offset, seg_len);
 
 		ret = mt76_mcu_skb_send_msg(&dev->mt76, skb,
 					    MCU_UNI_CMD(SET_POWER_LIMIT),

@@ -179,7 +179,7 @@ enum {
 };
 
 struct mt7925_clc_rule_v2 {
-	u32 flag;
+	__le32 flag;
 	u8 alpha2[2];
 	u8 rsv[10];
 } __packed;
@@ -195,8 +195,8 @@ struct mt7925_clc_rule {
 struct mt7925_clc_segment {
 	u8 idx;
 	u8 rsv1[3];
-	u32 offset;
-	u32 len;
+	__le32 offset;
+	__le32 len;
 	u8 rsv2[4];
 } __packed;
 
