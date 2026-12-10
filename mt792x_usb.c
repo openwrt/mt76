@@ -355,6 +355,10 @@ static void mt792xu_wait_udma_idle(struct mt792x_dev *dev)
 
 	mt76_set(dev, MT_UDMA_WLCFG_0, MT_WL_RX_FLUSH);
 
+	/* after mt76_set() above, a device that is gone is marked removed */
+	if (test_bit(MT76_REMOVED, &dev->mphy.state))
+		return;
+
 	if (mt76_poll_msec(dev, MT_UDMA_WLCFG_0, mask, 0,
 			   MT792X_USB_UDMA_IDLE_TIMEOUT))
 		return;
