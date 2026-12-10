@@ -104,16 +104,22 @@ static int mt7925u_mac_reset(struct mt792x_dev *dev)
 
 	clear_bit(MT76_MCU_RESET, &dev->mphy.state);
 	err = mt76u_resume_rx(&dev->mt76);
-	if (err)
+	if (err) {
+		dev_err(dev->mt76.dev, "chip reset: rx resume failed: %d\n",
+			err);
 		goto out;
+	}
 
 	err = mt792xu_mcu_power_on(dev);
 	if (err)
 		goto out;
 
 	err = mt792xu_dma_init(dev, false);
-	if (err)
+	if (err) {
+		dev_err(dev->mt76.dev, "chip reset: DMA init failed: %d\n",
+			err);
 		goto out;
+	}
 
 	mt76_wr(dev, MT_SWDEF_MODE, MT_SWDEF_NORMAL_MODE);
 	mt76_set(dev, MT_UDMA_TX_QSEL, MT_FW_DL_EN);
