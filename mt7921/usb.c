@@ -328,6 +328,28 @@ failed:
 }
 #endif /* CONFIG_PM */
 
+static void mt7921u_disconnect(struct usb_interface *usb_intf)
+{
+	struct mt792x_dev *dev = usb_get_intfdata(usb_intf);
+
+	if (dev) {
+		/* Same steps as PCIe and SDIO on removal. Reject unsolicited
+		 * MCU events, then stop the work and the timer that earlier
+		 * events armed. Free the scan events still queued.
+		 */
+		spin_lock_bh(&dev->mcu_event_lock);
+		dev->mcu_events_stopped = true;
+		spin_unlock_bh(&dev->mcu_event_lock);
+
+		cancel_delayed_work_sync(&dev->phy.scan_work);
+		skb_queue_purge(&dev->phy.scan_event_list);
+		timer_shutdown_sync(&dev->phy.roc_timer);
+		cancel_work_sync(&dev->phy.roc_work);
+	}
+
+	mt792xu_disconnect(usb_intf);
+}
+
 MODULE_DEVICE_TABLE(usb, mt7921u_device_table);
 MODULE_FIRMWARE(MT7921_FIRMWARE_WM);
 MODULE_FIRMWARE(MT7921_ROM_PATCH);
@@ -336,7 +358,7 @@ static struct usb_driver mt7921u_driver = {
 	.name		= KBUILD_MODNAME,
 	.id_table	= mt7921u_device_table,
 	.probe		= mt7921u_probe,
-	.disconnect	= mt792xu_disconnect,
+	.disconnect	= mt7921u_disconnect,
 #ifdef CONFIG_PM
 	.suspend	= mt7921u_suspend,
 	.resume		= mt7921u_resume,
