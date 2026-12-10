@@ -35,9 +35,15 @@ int __mt76u_vendor_request(struct mt76_dev *dev, u8 req, u8 req_type,
 
 		ret = usb_control_msg(udev, pipe, req, req_type, val,
 				      offset, buf, len, MT_VEND_REQ_TOUT_MS);
-		if (ret == -ENODEV || ret == -EPROTO)
-			set_bit(MT76_REMOVED, &dev->phy.state);
-		if (ret >= 0 || ret == -ENODEV || ret == -EPROTO)
+		if (ret == -ENODEV || ret == -EPROTO) {
+			if (!test_and_set_bit(MT76_REMOVED, &dev->phy.state) &&
+			    ret == -EPROTO)
+				dev_info(dev->dev,
+					 "vendor request req:%02x off:%04x: %d, device marked removed\n",
+					 req, offset, ret);
+			return ret;
+		}
+		if (ret >= 0)
 			return ret;
 		usleep_range(5000, 10000);
 	}
