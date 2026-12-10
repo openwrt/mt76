@@ -190,7 +190,7 @@ enum {
 };
 
 struct mt7925_clc_rule_v2 {
-	u32 flag;
+	__le32 flag;
 	u8 alpha2[2];
 	u8 rsv[10];
 } __packed;
