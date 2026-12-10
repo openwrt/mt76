@@ -501,6 +501,14 @@ void mt792xu_disconnect(struct usb_interface *usb_intf)
 	if (!dev)
 		return;
 
+	/* A chip reset that succeeds during the teardown would start mac_work
+	 * again, and nothing else would cancel it before the device is freed.
+	 * Wait for a running reset and reject the resets that an MCU timeout
+	 * queues from here on.
+	 */
+	disable_work_sync(&dev->reset_work);
+	disable_delayed_work_sync(&dev->mphy.mac_work);
+
 	mutex_lock(&dev->mt76.mutex);
 	set_bit(MT76_RESET, &dev->mphy.state);
 	mutex_unlock(&dev->mt76.mutex);
@@ -513,7 +521,6 @@ void mt792xu_disconnect(struct usb_interface *usb_intf)
 		set_bit(MT76_MCU_RESET, &dev->mphy.state);
 		wake_up(&dev->mt76.mcu.wait);
 		skb_queue_purge(&dev->mt76.mcu.res_q);
-		cancel_work_sync(&dev->reset_work);
 		set_bit(MT76_REMOVED, &dev->mphy.state);
 		return;
 	}
@@ -523,7 +530,6 @@ void mt792xu_disconnect(struct usb_interface *usb_intf)
 	set_bit(MT76_MCU_RESET, &dev->mphy.state);
 	wake_up(&dev->mt76.mcu.wait);
 	skb_queue_purge(&dev->mt76.mcu.res_q);
-	cancel_work_sync(&dev->reset_work);
 	if (!is_connac2(&dev->mt76))
 		mt792x_reset_vif_work_cancel(dev);
 	mt792xu_cleanup(dev);
