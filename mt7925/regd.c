@@ -34,7 +34,7 @@ void mt7925_regd_be_ctrl(struct mt792x_dev *dev, u8 *alpha2)
 	struct mt7925_clc *clc;
 	bool old = dev->has_eht, new = true;
 	u32 mtcl_conf = mt792x_acpi_get_mtcl_conf(&dev->phy, alpha2);
-	u8 *pos;
+	u8 *pos, *last_pos;
 
 	if (mtcl_conf != MT792X_ACPI_MTCL_INVALID &&
 	    (((mtcl_conf >> 4) & 0x3) == 0)) {
@@ -47,8 +47,9 @@ void mt7925_regd_be_ctrl(struct mt792x_dev *dev, u8 *alpha2)
 
 	clc = (struct mt7925_clc *)phy->clc[MT792x_CLC_BE_CTRL];
 	pos = clc->data;
+	last_pos = pos + le32_to_cpu(clc->len) - sizeof(*clc);
 
-	while (1) {
+	while (pos + sizeof(*rule) <= last_pos) {
 		rule = (struct mt7925_clc_rule_v2 *)pos;
 
 		if (rule->alpha2[0] == alpha2[0] &&
@@ -58,7 +59,7 @@ void mt7925_regd_be_ctrl(struct mt792x_dev *dev, u8 *alpha2)
 		}
 
 		/* Check the last one */
-		if (rule->flag & BIT(0))
+		if (le32_to_cpu(rule->flag) & BIT(0))
 			break;
 
 		pos += sizeof(*rule);
