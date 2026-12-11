@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause-Clear
 /* Copyright (C) 2020 MediaTek Inc. */
 
+#include <linux/math64.h>
 #include <linux/relay.h>
 #include "mt7915.h"
 #include "eeprom.h"
@@ -761,11 +762,12 @@ mt7915_tx_stats_show(struct seq_file *file, void *data)
 	/* Tx amsdu info */
 	seq_puts(file, "Tx MSDU statistics:\n");
 	for (i = 0; i < ARRAY_SIZE(mib->tx_amsdu); i++) {
-		seq_printf(file, "AMSDU pack count of %d MSDU in TXD: %8d ",
+		seq_printf(file, "AMSDU pack count of %d MSDU in TXD: %8llu ",
 			   i + 1, mib->tx_amsdu[i]);
 		if (mib->tx_amsdu_cnt)
-			seq_printf(file, "(%3d%%)\n",
-				   mib->tx_amsdu[i] * 100 / mib->tx_amsdu_cnt);
+			seq_printf(file, "(%3llu%%)\n",
+				   div64_u64(mib->tx_amsdu[i] * 100,
+					     mib->tx_amsdu_cnt));
 		else
 			seq_puts(file, "\n");
 	}

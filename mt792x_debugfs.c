@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause-Clear
 /* Copyright (C) 2023 MediaTek Inc. */
 
+#include <linux/math64.h>
 #include "mt792x.h"
 
 static void
@@ -49,11 +50,12 @@ int mt792x_tx_stats_show(struct seq_file *file, void *data)
 
 	seq_puts(file, "Tx MSDU stat:\n");
 	for (i = 0; i < ARRAY_SIZE(mib->tx_amsdu); i++) {
-		seq_printf(file, "AMSDU pack count of %d MSDU in TXD: %8d ",
+		seq_printf(file, "AMSDU pack count of %d MSDU in TXD: %8llu ",
 			   i + 1, mib->tx_amsdu[i]);
 		if (mib->tx_amsdu_cnt)
-			seq_printf(file, "(%3d%%)\n",
-				   mib->tx_amsdu[i] * 100 / mib->tx_amsdu_cnt);
+			seq_printf(file, "(%3llu%%)\n",
+				   div64_u64(mib->tx_amsdu[i] * 100,
+					     mib->tx_amsdu_cnt));
 		else
 			seq_puts(file, "\n");
 	}

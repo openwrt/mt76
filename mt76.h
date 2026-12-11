@@ -1124,8 +1124,8 @@ struct mt76_mib_stats {
 
 	u32 tx_ampdu_cnt;
 	u32 tx_stop_q_empty_cnt;
-	u32 tx_mpdu_attempts_cnt;
-	u32 tx_mpdu_success_cnt;
+	u64 tx_mpdu_attempts_cnt;
+	u64 tx_mpdu_success_cnt;
 	u32 tx_pkt_ebf_cnt;
 	u32 tx_pkt_ibf_cnt;
 
@@ -1154,8 +1154,8 @@ struct mt76_mib_stats {
 	u32 rx_vec_queue_overflow_drop_cnt;
 	u32 rx_ba_cnt;
 
-	u32 tx_amsdu[8];
-	u32 tx_amsdu_cnt;
+	u64 tx_amsdu[8];
+	u64 tx_amsdu_cnt;
 
 	/* mcu_muru_stats */
 	u32 dl_cck_cnt;

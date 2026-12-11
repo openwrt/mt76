@@ -3,6 +3,7 @@
  * Copyright (C) 2022 MediaTek Inc.
  */
 
+#include <linux/math64.h>
 #include <linux/relay.h>
 #include "mt7996.h"
 #include "eeprom.h"
@@ -504,7 +505,7 @@ static void
 mt7996_tx_stats_show_phy(struct seq_file *file, struct mt7996_phy *phy)
 {
 	struct mt76_mib_stats *mib = &phy->mib;
-	u32 attempts, success, per;
+	u64 attempts, success;
 	int i;
 
 	mt7996_mac_update_stats(phy);
@@ -512,21 +513,28 @@ mt7996_tx_stats_show_phy(struct seq_file *file, struct mt7996_phy *phy)
 
 	attempts = mib->tx_mpdu_attempts_cnt;
 	success = mib->tx_mpdu_success_cnt;
-	per = attempts ? 100 - success * 100 / attempts : 100;
-	seq_printf(file, "Tx attempts: %8u (MPDUs)\n", attempts);
-	seq_printf(file, "Tx success: %8u (MPDUs)\n", success);
-	seq_printf(file, "Tx PER: %u%%\n", per);
+	seq_printf(file, "Tx attempts: %8llu (MPDUs)\n", attempts);
+	seq_printf(file, "Tx success: %8llu (MPDUs)\n", success);
+	if (attempts) {
+		u64 failed = attempts - min(success, attempts);
+		u64 per = DIV64_U64_ROUND_CLOSEST(failed * 100, attempts);
+
+		seq_printf(file, "Tx PER: %llu%%\n", per);
+	} else {
+		seq_puts(file, "Tx PER: N/A\n");
+	}
 
 	mt7996_txbf_stat_read_phy(phy, file);
 
 	/* Tx amsdu info */
 	seq_puts(file, "Tx MSDU statistics:\n");
 	for (i = 0; i < ARRAY_SIZE(mib->tx_amsdu); i++) {
-		seq_printf(file, "AMSDU pack count of %d MSDU in TXD: %8d ",
+		seq_printf(file, "AMSDU pack count of %d MSDU in TXD: %8llu ",
 			   i + 1, mib->tx_amsdu[i]);
 		if (mib->tx_amsdu_cnt)
-			seq_printf(file, "(%3d%%)\n",
-				   mib->tx_amsdu[i] * 100 / mib->tx_amsdu_cnt);
+			seq_printf(file, "(%3llu%%)\n",
+				   div64_u64(mib->tx_amsdu[i] * 100,
+					     mib->tx_amsdu_cnt));
 		else
 			seq_puts(file, "\n");
 	}
