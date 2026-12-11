@@ -508,6 +508,7 @@ mt7996_init_wiphy(struct ieee80211_hw *hw, struct mtk_wed_device *wed)
 
 	wiphy->radio = dev->radios;
 	wiphy->addresses = dev->radio_addrs;
+	wiphy->rts_threshold = MT7996_RTS_LEN_THRES;
 
 	wiphy->reg_notifier = mt7996_regd_notifier;
 	wiphy->flags |= WIPHY_FLAG_HAS_CHANNEL_SWITCH |

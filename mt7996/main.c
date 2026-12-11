@@ -7,6 +7,19 @@
 #include "mcu.h"
 #include "mac.h"
 
+static u32 mt7996_phy_rts_threshold(struct mt7996_phy *phy)
+{
+	struct wiphy *wiphy = phy->mt76->hw->wiphy;
+	struct mt7996_dev *dev = phy->dev;
+	int i;
+
+	for (i = 0; i < wiphy->n_radio; i++)
+		if (dev->radio_phy[i] == phy)
+			return wiphy->radio_cfg[i].rts_threshold;
+
+	return wiphy->rts_threshold;
+}
+
 int mt7996_run(struct mt7996_phy *phy)
 {
 	struct mt7996_dev *dev = phy->dev;
@@ -14,7 +27,7 @@ int mt7996_run(struct mt7996_phy *phy)
 
 	mt7996_mac_enable_nf(dev, phy->mt76->band_idx);
 
-	ret = mt7996_mcu_set_rts_thresh(phy, 0x92b);
+	ret = mt7996_mcu_set_rts_thresh(phy, mt7996_phy_rts_threshold(phy));
 	if (ret)
 		return ret;
 
