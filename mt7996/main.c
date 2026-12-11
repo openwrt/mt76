@@ -2280,6 +2280,9 @@ static int mt7996_set_rts_threshold(struct ieee80211_hw *hw, int radio_idx,
 	for (i = 0; i < hw->wiphy->n_radio; i++) {
 		struct mt7996_phy *phy = dev->radio_phy[i];
 
+		if (radio_idx >= 0 && i != radio_idx)
+			continue;
+
 		ret = mt7996_mcu_set_rts_thresh(phy, val);
 		if (ret)
 			break;
