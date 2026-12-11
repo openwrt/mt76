@@ -2245,9 +2245,9 @@ mt7996_mcu_sta_bfer_eht(struct ieee80211_link_sta *link_sta,
 		if (link_sta->bandwidth != IEEE80211_STA_RX_BW_320)
 			break;
 
-		snd_dim = EHT_PHY(CAP2_SOUNDING_DIM_320MHZ_MASK, ve->phy_cap_info[2]) +
+		snd_dim = EHT_PHY(CAP2_SOUNDING_DIM_320MHZ_MASK, ve->phy_cap_info[2]) |
 			  (EHT_PHY(CAP3_SOUNDING_DIM_320MHZ_MASK,
-				   ve->phy_cap_info[3]) << 1);
+				   ve->phy_cap_info[3]) << 2);
 		sts = EHT_PHY(CAP1_BEAMFORMEE_SS_320MHZ_MASK, pe->phy_cap_info[1]);
 		nss_mcs = u8_get_bits(eht_nss->bw._320.rx_tx_mcs9_max_nss,
 				      IEEE80211_EHT_MCS_NSS_RX);

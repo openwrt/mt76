@@ -1678,6 +1678,10 @@ mt7996_init_eht_caps(struct mt7996_phy *phy, enum nl80211_band band,
 		IEEE80211_EHT_PHY_CAP3_NG_16_MU_FEEDBACK |
 		IEEE80211_EHT_PHY_CAP3_CODEBOOK_4_2_SU_FDBK |
 		IEEE80211_EHT_PHY_CAP3_CODEBOOK_7_5_MU_FDBK;
+	if (band == NL80211_BAND_6GHZ)
+		eht_cap_elem->phy_cap_info[3] |=
+			u8_encode_bits((sts - 1) >> 2,
+				       IEEE80211_EHT_PHY_CAP3_SOUNDING_DIM_320MHZ_MASK);
 
 	eht_cap_elem->phy_cap_info[4] =
 		IEEE80211_EHT_PHY_CAP4_EHT_MU_PPDU_4_EHT_LTF_08_GI |
