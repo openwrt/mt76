@@ -2233,15 +2233,18 @@ mt7996_mcu_sta_bfer_eht(struct ieee80211_link_sta *link_sta,
 
 	switch (link_sta->bandwidth) {
 	case IEEE80211_STA_RX_BW_320:
-	case IEEE80211_STA_RX_BW_160:
+	case IEEE80211_STA_RX_BW_160: {
+		u8 nrow;
+
 		snd_dim = EHT_PHY(CAP2_SOUNDING_DIM_160MHZ_MASK, ve->phy_cap_info[2]);
 		sts = EHT_PHY(CAP1_BEAMFORMEE_SS_160MHZ_MASK, pe->phy_cap_info[1]);
 		nss_mcs = u8_get_bits(eht_nss->bw._160.rx_tx_mcs9_max_nss,
 				      IEEE80211_EHT_MCS_NSS_RX);
 		nss_mcs = nss_mcs ? nss_mcs - 1 : 0;
 
-		bf->nrow_gt_bw80 = min_t(u8, snd_dim, sts);
-		bf->ncol_gt_bw80 = nss_mcs;
+		nrow = min_t(u8, snd_dim, sts);
+		bf->nrow_gt_bw80 = nrow;
+		bf->ncol_gt_bw80 = min_t(u8, nss_mcs, nrow);
 		if (link_sta->bandwidth != IEEE80211_STA_RX_BW_320)
 			break;
 
@@ -2253,9 +2256,11 @@ mt7996_mcu_sta_bfer_eht(struct ieee80211_link_sta *link_sta,
 				      IEEE80211_EHT_MCS_NSS_RX);
 		nss_mcs = nss_mcs ? nss_mcs - 1 : 0;
 
-		bf->nrow_gt_bw80 |= min_t(u8, snd_dim, sts) << 4;
-		bf->ncol_gt_bw80 |= nss_mcs << 4;
+		nrow = min_t(u8, snd_dim, sts);
+		bf->nrow_gt_bw80 |= nrow << 4;
+		bf->ncol_gt_bw80 |= min_t(u8, nss_mcs, nrow) << 4;
 		break;
+	}
 	default:
 		break;
 	}
