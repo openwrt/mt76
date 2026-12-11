@@ -1376,9 +1376,9 @@ static ssize_t mt7915_sta_fixed_rate_set(struct file *file,
 	struct mt7915_dev *dev = msta->vif->phy->dev;
 	struct ieee80211_vif *vif;
 	struct sta_phy phy = {};
-	char buf[100];
+	char buf[100], bw_str[sizeof(buf)];
 	int ret;
-	u32 field;
+	u32 field, bw;
 	u8 i, gi, he_ltf;
 
 	if (count >= sizeof(buf))
@@ -1401,8 +1401,8 @@ static ssize_t mt7915_sta_fixed_rate_set(struct file *file,
 	 * stbc - off: 0, on: 1
 	 * he_ltf - 1xltf: 0, 2xltf: 1, 4xltf: 2
 	 */
-	if (sscanf(buf, "%hhu %hhu %hhu %hhu %hhu %hhu %hhu %hhu",
-		   &phy.type, &phy.bw, &phy.nss, &phy.mcs, &gi,
+	if (sscanf(buf, "%hhu %99s %hhu %hhu %hhu %hhu %hhu %hhu",
+		   &phy.type, bw_str, &phy.nss, &phy.mcs, &gi,
 		   &phy.ldpc, &phy.stbc, &he_ltf) != 8) {
 		dev_warn(dev->mt76.dev,
 			 "format: Mode BW NSS MCS (HE)GI LDPC STBC HE_LTF\n");
@@ -1410,6 +1410,10 @@ static ssize_t mt7915_sta_fixed_rate_set(struct file *file,
 		goto out;
 	}
 
+	if (kstrtouint(bw_str, 10, &bw) || bw > CMD_CBW_160MHZ)
+		return -EINVAL;
+
+	phy.bw = bw;
 	phy.ldpc = (phy.bw || phy.ldpc) * GENMASK(2, 0);
 	for (i = 0; i <= phy.bw; i++) {
 		phy.sgi |= gi << (i << sta->deflink.he_cap.has_he);
