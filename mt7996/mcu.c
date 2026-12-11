@@ -5880,8 +5880,9 @@ int mt7996_mcu_set_rts_thresh(struct mt7996_phy *phy, u32 val)
 		.band_idx = phy->mt76->band_idx,
 		.tag = cpu_to_le16(UNI_BAND_CONFIG_RTS_THRESHOLD),
 		.len = cpu_to_le16(sizeof(req) - 4),
-		.len_thresh = cpu_to_le32(val),
-		.pkt_thresh = cpu_to_le32(0x2),
+		.len_thresh = cpu_to_le32(min_t(u32, val,
+						MT7996_RTS_LEN_THRES_MAX)),
+		.pkt_thresh = cpu_to_le32(val == U32_MAX ? 0xff : 0x2),
 	};
 
 	return mt76_mcu_send_msg(&phy->dev->mt76, MCU_WM_UNI_CMD(BAND_CONFIG),
