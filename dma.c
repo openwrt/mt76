@@ -703,6 +703,12 @@ mt76_dma_tx_queue_skb(struct mt76_phy *phy, struct mt76_queue *q,
 	if (dev->drv->drv_flags & MT_DRV_TX_ALIGNED4_SKBS)
 		mt76_insert_hdr_pad(skb);
 
+	if (mt76_npu_device_active(dev) &&
+	    skb->len > FIELD_MAX(NPU_TX_DMA_DESC_LEN_MASK)) {
+		ret = -EMSGSIZE;
+		goto free;
+	}
+
 	len = skb_headlen(skb);
 	addr = dma_map_single(dev->dma_dev, skb->data, len, DMA_TO_DEVICE);
 	if (unlikely(dma_mapping_error(dev->dma_dev, addr)))
