@@ -593,6 +593,9 @@ struct mt7996_dev {
 
 	spinlock_t reg_lock;
 
+	/* protected by dev->mt76.mutex */
+	u64 tx_amsdu[8];
+
 	u8 wtbl_size_group;
 	struct {
 		u8 type:4;
@@ -1026,6 +1029,7 @@ void mt7996_mac_reset_work(struct work_struct *work);
 void mt7996_mac_dump_work(struct work_struct *work);
 void mt7996_mac_sta_rc_work(struct work_struct *work);
 void mt7996_mac_update_stats(struct mt7996_phy *phy);
+void mt7996_mac_update_ple_stats(struct mt7996_dev *dev);
 void mt7996_mac_twt_teardown_flow(struct mt7996_dev *dev,
 				  struct mt7996_vif_link *link,
 				  struct mt7996_sta_link *msta_link,

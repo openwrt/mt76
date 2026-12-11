@@ -3109,6 +3109,7 @@ void mt7996_get_et_stats(struct ieee80211_hw *hw,
 	mutex_lock(&dev->mt76.mutex);
 
 	mt7996_mac_update_stats(phy);
+	mt7996_mac_update_ple_stats(dev);
 
 	data[ei++] = mib->tx_ampdu_cnt;
 	data[ei++] = mib->tx_stop_q_empty_cnt;
@@ -3149,8 +3150,8 @@ void mt7996_get_et_stats(struct ieee80211_hw *hw,
 	data[ei++] = mib->tx_su_acked_mpdu_cnt;
 
 	/* Tx amsdu info (pack-count histogram) */
-	for (i = 0; i < ARRAY_SIZE(mib->tx_amsdu); i++)
-		data[ei++] = mib->tx_amsdu[i];
+	for (i = 0; i < ARRAY_SIZE(dev->tx_amsdu); i++)
+		data[ei++] = dev->tx_amsdu[i];
 
 	/* rx counters */
 	data[ei++] = mib->rx_fifo_full_cnt;

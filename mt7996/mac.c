@@ -3060,12 +3060,6 @@ void mt7996_mac_update_stats(struct mt7996_phy *phy)
 	cnt = mt76_rr(dev, MT_MIB_BSCR17(band_idx));
 	mib->tx_bf_fb_cpl_cnt += cnt;
 
-	for (i = 0; i < ARRAY_SIZE(mib->tx_amsdu); i++) {
-		cnt = mt76_rr(dev, MT_PLE_AMSDU_PACK_MSDU_CNT(i));
-		mib->tx_amsdu[i] += cnt;
-		mib->tx_amsdu_cnt += cnt;
-	}
-
 	/* rts count */
 	cnt = mt76_rr(dev, MT_MIB_BTSCR5(band_idx));
 	mib->rts_cnt += cnt;
@@ -3086,6 +3080,16 @@ void mt7996_mac_update_stats(struct mt7996_phy *phy)
 		cnt = mt76_rr(dev, MT_TX_AGG_CNT(band_idx, i));
 		phy->mt76->aggr_stats[i] += cnt;
 	}
+}
+
+void mt7996_mac_update_ple_stats(struct mt7996_dev *dev)
+{
+	int i;
+
+	lockdep_assert_held(&dev->mt76.mutex);
+
+	for (i = 0; i < ARRAY_SIZE(dev->tx_amsdu); i++)
+		dev->tx_amsdu[i] += mt76_rr(dev, MT_PLE_AMSDU_PACK_MSDU_CNT(i));
 }
 
 void mt7996_mac_sta_rc_work(struct work_struct *work)
@@ -3155,6 +3159,7 @@ void mt7996_mac_work(struct work_struct *work)
 		mphy->mac_work_count = 0;
 
 		mt7996_mac_update_stats(phy);
+		mt7996_mac_update_ple_stats(phy->dev);
 
 		mt7996_mcu_get_all_sta_info(phy, UNI_ALL_STA_TXRX_RATE);
 		if (mtk_wed_device_active(&phy->dev->mt76.mmio.wed)) {

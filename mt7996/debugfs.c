@@ -506,7 +506,6 @@ mt7996_tx_stats_show_phy(struct seq_file *file, struct mt7996_phy *phy)
 {
 	struct mt76_mib_stats *mib = &phy->mib;
 	u64 attempts, success;
-	int i;
 
 	mt7996_mac_update_stats(phy);
 	mt7996_ampdu_stat_read_phy(phy, file);
@@ -525,19 +524,6 @@ mt7996_tx_stats_show_phy(struct seq_file *file, struct mt7996_phy *phy)
 	}
 
 	mt7996_txbf_stat_read_phy(phy, file);
-
-	/* Tx amsdu info */
-	seq_puts(file, "Tx MSDU statistics:\n");
-	for (i = 0; i < ARRAY_SIZE(mib->tx_amsdu); i++) {
-		seq_printf(file, "AMSDU pack count of %d MSDU in TXD: %8llu ",
-			   i + 1, mib->tx_amsdu[i]);
-		if (mib->tx_amsdu_cnt)
-			seq_printf(file, "(%3llu%%)\n",
-				   div64_u64(mib->tx_amsdu[i] * 100,
-					     mib->tx_amsdu_cnt));
-		else
-			seq_puts(file, "\n");
-	}
 }
 
 static int
@@ -545,6 +531,8 @@ mt7996_tx_stats_show(struct seq_file *file, void *data)
 {
 	struct mt7996_dev *dev = file->private;
 	struct mt7996_phy *phy = &dev->phy;
+	u64 amsdu_cnt = 0;
+	int i;
 
 	mutex_lock(&dev->mt76.mutex);
 
@@ -555,6 +543,21 @@ mt7996_tx_stats_show(struct seq_file *file, void *data)
 	phy = mt7996_phy3(dev);
 	if (phy)
 		mt7996_tx_stats_show_phy(file, phy);
+
+	mt7996_mac_update_ple_stats(dev);
+	for (i = 0; i < ARRAY_SIZE(dev->tx_amsdu); i++)
+		amsdu_cnt += dev->tx_amsdu[i];
+
+	seq_puts(file, "Tx MSDU statistics (device-wide):\n");
+	for (i = 0; i < ARRAY_SIZE(dev->tx_amsdu); i++) {
+		seq_printf(file, "AMSDU pack count of %d MSDU in TXD: %8llu ",
+			   i + 1, dev->tx_amsdu[i]);
+		if (amsdu_cnt)
+			seq_printf(file, "(%3llu%%)\n",
+				   div64_u64(dev->tx_amsdu[i] * 100, amsdu_cnt));
+		else
+			seq_puts(file, "\n");
+	}
 
 	mutex_unlock(&dev->mt76.mutex);
 
