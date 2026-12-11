@@ -1202,11 +1202,13 @@ out:
 static int mt7996_variant_type_init(struct mt7996_dev *dev)
 {
 	u32 val = mt76_rr(dev, MT_PAD_GPIO);
+	u8 adie_comb = u32_get_bits(val, MT_PAD_GPIO_ADIE_COMB);
 	u8 var_type;
 
 	switch (mt76_chip(&dev->mt76)) {
 	case MT7996_DEVICE_ID:
-		if (val & MT_PAD_GPIO_2ADIE_TBTC)
+		if ((val & MT_PAD_GPIO_2ADIE_TBTC) &&
+		    (adie_comb == 2 || adie_comb == 3))
 			var_type = MT7996_VAR_TYPE_233;
 		else
 			var_type = MT7996_VAR_TYPE_444;
