@@ -425,7 +425,7 @@ static void
 mt7996_ampdu_stat_read_phy(struct mt7996_phy *phy, struct seq_file *file)
 {
 	struct mt7996_dev *dev = phy->dev;
-	int bound[15], range[8], i;
+	int bound[MT7996_TX_AGG_CNT_NUM - 1], range[MT7996_TX_AGG_CNT_NUM / 2], i;
 	u8 band_idx = phy->mt76->band_idx;
 
 	/* Tx ampdu stat */
@@ -442,10 +442,11 @@ mt7996_ampdu_stat_read_phy(struct mt7996_phy *phy, struct seq_file *file)
 	for (i = 0; i < ARRAY_SIZE(bound) - 1; i++)
 		seq_printf(file, "%3d -%3d | ",
 			   bound[i] + 1, bound[i + 1]);
+	seq_printf(file, "%7d+ | ", bound[ARRAY_SIZE(bound) - 1] + 1);
 
 	seq_puts(file, "\nCount:  ");
-	for (i = 0; i < ARRAY_SIZE(bound); i++)
-		seq_printf(file, "%8d | ", phy->mt76->aggr_stats[i]);
+	for (i = 0; i < MT7996_TX_AGG_CNT_NUM; i++)
+		seq_printf(file, "%8u | ", phy->mt76->aggr_stats[i]);
 	seq_puts(file, "\n");
 
 	seq_printf(file, "BA miss count: %d\n", phy->mib.ba_miss_cnt);

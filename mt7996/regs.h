@@ -63,7 +63,7 @@ enum offs_rev {
 	MIB_BSCR6,
 	MIB_BSCR7,
 	MIB_BSCR17,
-	MIB_TRDR1,
+	MIB_TRDR0,
 	MIB_TSCR0,
 	MIB_TSCR1,
 	MIB_TSCR2,
@@ -343,7 +343,7 @@ enum offs_rev {
 
 #define MT_MIB_BFTFCR(_band)			MT_WF_MIB(_band, 0x5d0)
 
-#define MT_TX_AGG_CNT(_band, n)			MT_WF_MIB(_band, __OFFS(MIB_TRDR1) + ((n) << 2))
+#define MT_TX_AGG_CNT(_band, n)			MT_WF_MIB(_band, __OFFS(MIB_TRDR0) + ((n) << 2))
 #define MT_MIB_ARNG(_band, n)			MT_WF_MIB(_band, 0x0b0 + ((n) << 2))
 #define MT_MIB_ARNCR_RANGE(val, n)		(((val) >> ((n) << 4)) & GENMASK(9, 0))
 

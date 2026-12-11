@@ -2155,7 +2155,7 @@ void mt7996_mac_reset_counters(struct mt7996_phy *phy)
 	u8 band_idx = phy->mt76->band_idx;
 	int i;
 
-	for (i = 0; i < 16; i++)
+	for (i = 0; i < MT7996_TX_AGG_CNT_NUM; i++)
 		mt76_rr(dev, MT_TX_AGG_CNT(band_idx, i));
 
 	phy->mt76->survey_time = ktime_get_boottime();
@@ -3082,7 +3082,7 @@ void mt7996_mac_update_stats(struct mt7996_phy *phy)
 	cnt = mt76_rr(dev, MT_MIB_BFTFCR(band_idx));
 	mib->ack_fail_cnt += cnt;
 
-	for (i = 0; i < 16; i++) {
+	for (i = 0; i < MT7996_TX_AGG_CNT_NUM; i++) {
 		cnt = mt76_rr(dev, MT_TX_AGG_CNT(band_idx, i));
 		phy->mt76->aggr_stats[i] += cnt;
 	}
