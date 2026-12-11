@@ -3,6 +3,7 @@
  * Copyright (c) 2025 AIROHA Inc
  * Author: Lorenzo Bianconi <lorenzo@kernel.org>
  */
+#include <linux/jhash.h>
 #include <linux/kernel.h>
 #include <net/flow_offload.h>
 #include <net/pkt_cls.h>
@@ -170,7 +171,10 @@ void mt76_npu_check_ppe(struct mt76_dev *dev, struct sk_buff *skb,
 		goto out;
 
 	hash = FIELD_GET(NPU_RX_DMA_FOE_ID_MASK, info);
-	skb_set_hash(skb, hash, PKT_HASH_TYPE_L4);
+	if (hash == FIELD_MAX(NPU_RX_DMA_FOE_ID_MASK))
+		goto out;
+
+	skb_set_hash(skb, jhash_1word(hash, 0), PKT_HASH_TYPE_L4);
 
 	reason = FIELD_GET(NPU_RX_DMA_CRSN_MASK, info);
 	if (reason == PPE_CPU_REASON_HIT_UNBIND_RATE_REACHED) {
