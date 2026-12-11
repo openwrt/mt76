@@ -696,7 +696,7 @@ mt7996_mcu_rx_log_message(struct mt7996_dev *dev, struct sk_buff *skb)
 		goto out;
 	}
 
-	if (skb->len < sizeof(*rxd) + 4 + sizeof(*tlv))
+	if (skb->len < sizeof(*rxd) + 4 + sizeof(*tlv) + 4)
 		return;
 
 	tlv = (struct tlv *)((char *)&rxd[1] + 4);
