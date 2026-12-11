@@ -560,6 +560,9 @@ int mt7996_npu_hw_init(struct mt7996_dev *dev)
 {
 	int i, err;
 
+	if (!mt76_npu_device_active(&dev->mt76))
+		return 0;
+
 	BUILD_BUG_ON(ARRAY_SIZE(dev->npu_txd_addr) % 3);
 
 	for (i = 0; i < ARRAY_SIZE(dev->npu_txd_addr); i += 3) {
