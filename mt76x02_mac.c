@@ -123,7 +123,8 @@ int mt76x02_mac_wcid_set_key(struct mt76x02_dev *dev, u8 idx,
 		mt76_rmw_field(dev, MT_WCID_ATTR(idx), MT_WCID_ATTR_PAIRWISE,
 			       !!(key->flags & IEEE80211_KEY_FLAG_PAIRWISE));
 
-		pn = atomic64_read(&key->tx_pn);
+		/* The hardware sends the IV it holds and then increments it */
+		pn = atomic64_read(&key->tx_pn) + 1;
 
 		iv_data[3] = key->keyidx << 6;
 		if (cipher >= MT76X02_CIPHER_TKIP) {
