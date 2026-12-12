@@ -823,6 +823,15 @@ int mt76x02_mac_process_rx(struct mt76x02_dev *dev, struct sk_buff *skb,
 		status->flag |= RX_FLAG_IV_STRIPPED;
 	}
 
+	/*
+	 * ICVERR and MICERR both set mean that no key was found. A unicast
+	 * frame with a group key index is invalid, and with the IV stripped,
+	 * mac80211 can't drop it before it starts countermeasures.
+	 */
+	if ((rxinfo & (MT_RXINFO_ICVERR | MT_RXINFO_MICERR)) == MT_RXINFO_MICERR &&
+	    !(unicast && FIELD_GET(MT_RXWI_CTL_KEY_IDX, ctl)))
+		status->flag |= RX_FLAG_MMIC_ERROR;
+
 	/* On PCIe, the start of skb->cb holds the DMA descriptor info */
 	status->wcid = NULL;
 	if (!(rxinfo & MT_RXINFO_CRCERR)) {
