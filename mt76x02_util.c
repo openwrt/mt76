@@ -628,6 +628,14 @@ void mt76x02_remove_hdr_pad(struct sk_buff *skb, int len)
 }
 EXPORT_SYMBOL_GPL(mt76x02_remove_hdr_pad);
 
+int mt76x02_change_channel(struct mt76x02_dev *dev)
+{
+	cancel_delayed_work_sync(&dev->cal_work);
+
+	return mt76_update_channel(&dev->mphy);
+}
+EXPORT_SYMBOL_GPL(mt76x02_change_channel);
+
 void mt76x02_sw_scan_complete(struct ieee80211_hw *hw,
 			      struct ieee80211_vif *vif)
 {

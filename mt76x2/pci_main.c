@@ -90,7 +90,7 @@ mt76x2_config(struct ieee80211_hw *hw, int radio_idx, u32 changed)
 	mutex_unlock(&dev->mt76.mutex);
 
 	if (changed & IEEE80211_CONF_CHANGE_CHANNEL)
-		mt76_update_channel(&dev->mphy);
+		mt76x02_change_channel(dev);
 
 	return 0;
 }
