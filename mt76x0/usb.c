@@ -325,17 +325,25 @@ static int __maybe_unused mt76x0_resume(struct usb_interface *usb_intf)
 	struct mt76x02_dev *dev = usb_get_intfdata(usb_intf);
 	int ret;
 
+	set_bit(MT76_STATE_SUSPEND, &dev->mphy.state);
+
 	ret = mt76u_resume_rx(&dev->mt76);
 	if (ret < 0)
 		goto err;
 
 	ret = mt76x0u_init_hardware(dev, false);
+	if (!ret && atomic_read(&dev->mt76.bus_hung))
+		ret = -EIO;
 	if (ret)
 		goto err;
 
+	clear_bit(MT76_STATE_SUSPEND, &dev->mphy.state);
 	return 0;
 err:
-	mt76x0u_cleanup(dev);
+	/* mac80211 still resumes the device: keep the queues until unbind */
+	dev_err(dev->mt76.dev, "resume failed (%d), probing the device again\n",
+		ret);
+	usb_intf->needs_binding = 1;
 	return ret;
 }
 

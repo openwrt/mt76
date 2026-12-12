@@ -313,6 +313,10 @@ static void mt76x02u_ctrl_timeout(struct mt76_dev *mdev, int err)
 {
 	WRITE_ONCE(mdev->bus, &mt76x02u_bus_hung_ops);
 
+	/* A failed resume rebinds the driver; a reset could hit the new one */
+	if (test_bit(MT76_STATE_SUSPEND, &mdev->phy.state))
+		return;
+
 	dev_warn(mdev->dev, "device stopped responding (%d), resetting it\n",
 		 err);
 	usb_queue_reset_device(to_usb_interface(mdev->dev));
