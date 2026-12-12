@@ -326,6 +326,7 @@ struct mt792x_phy {
 	struct work_struct roc_work;
 	struct timer_list roc_timer;
 	wait_queue_head_t roc_wait;
+	spinlock_t roc_lock; /* mt7925: changes of the ROC state */
 	u8 roc_token_id;
 	bool roc_grant;
 	bool roc_notify; /* mac80211 expects the expiry of this ROC */
