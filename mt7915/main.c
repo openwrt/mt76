@@ -1361,6 +1361,7 @@ mt7915_set_bitrate_mask(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 struct mt7915_wds_key_data {
 	struct ieee80211_sta *sta;
 	struct mt76_wcid *wcid;
+	int ret;
 };
 
 static void
@@ -1372,12 +1373,42 @@ mt7915_sta_wds_key_iter(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 	struct mt7915_wds_key_data *kd = data;
 	struct mt7915_sta *msta;
 
-	if (sta != kd->sta || key->keyidx != kd->wcid->hw_key_idx)
+	if (sta != kd->sta || key->keyidx != kd->wcid->hw_key_idx || kd->ret)
 		return;
 
 	msta = (struct mt7915_sta *)sta->drv_priv;
-	mt76_connac_mcu_add_key(&dev->mt76, vif, &msta->bip, key,
-				MCU_EXT_CMD(STA_REC_UPDATE), kd->wcid, SET_KEY);
+	kd->ret = mt76_connac_mcu_add_key(&dev->mt76, vif, &msta->bip, key,
+					  MCU_EXT_CMD(STA_REC_UPDATE),
+					  kd->wcid, SET_KEY);
+}
+
+static int mt7915_sta_wds_entry_add(struct ieee80211_hw *hw,
+				    struct ieee80211_vif *vif,
+				    struct ieee80211_sta *sta,
+				    struct mt76_wcid *wcid)
+{
+	struct mt7915_sta *msta = (struct mt7915_sta *)sta->drv_priv;
+	struct mt7915_dev *dev = mt7915_hw_dev(hw);
+	struct mt7915_wds_key_data kd = {
+		.sta = sta,
+		.wcid = wcid,
+	};
+	int ret;
+
+	ret = __mt7915_mcu_add_sta(dev, vif, sta, wcid, msta->conn_state, true);
+	if (ret)
+		return ret;
+
+	if (msta->conn_state != CONN_STATE_DISCONNECT) {
+		mt7915_mac_sta_wtbl_set(dev, wcid->idx);
+		ret = mt7915_mcu_add_rate_ctrl(dev, vif, sta, wcid, false);
+		if (ret)
+			return ret;
+	}
+
+	ieee80211_iter_keys(hw, vif, mt7915_sta_wds_key_iter, &kd);
+
+	return kd.ret;
 }
 
 /* A WED with more than 256 WLAN entries finds the station of a frame by its
@@ -1391,9 +1422,6 @@ static void mt7915_sta_wed_set_4addr(struct ieee80211_hw *hw,
 {
 	struct mt7915_sta *msta = (struct mt7915_sta *)sta->drv_priv;
 	struct mt7915_dev *dev = mt7915_hw_dev(hw);
-	struct mt7915_wds_key_data kd = {
-		.sta = sta,
-	};
 	unsigned long rx_ba = 0;
 	struct mt76_wcid wcid;
 	int i, idx, prev_idx;
@@ -1413,13 +1441,12 @@ static void mt7915_sta_wed_set_4addr(struct ieee80211_hw *hw,
 	 */
 	wcid = msta->wcid;
 	wcid.idx = idx;
-	__mt7915_mcu_add_sta(dev, vif, sta, &wcid, msta->conn_state, true);
-	if (msta->conn_state != CONN_STATE_DISCONNECT) {
-		mt7915_mac_sta_wtbl_set(dev, idx);
-		mt7915_mcu_add_rate_ctrl(dev, vif, sta, &wcid, false);
+	if (mt7915_sta_wds_entry_add(hw, vif, sta, &wcid)) {
+		__mt7915_mcu_add_sta(dev, vif, sta, &wcid,
+				     CONN_STATE_DISCONNECT, false);
+		mt76_wcid_mask_clear(dev->mt76.wcid_mask, idx);
+		return;
 	}
-	kd.wcid = &wcid;
-	ieee80211_iter_keys(hw, vif, mt7915_sta_wds_key_iter, &kd);
 
 	rcu_assign_pointer(dev->mt76.wcid[idx], &msta->wcid);
 	msta->wcid.idx = idx;
