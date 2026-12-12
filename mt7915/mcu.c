@@ -1168,19 +1168,15 @@ mt7915_mcu_sta_amsdu_tlv(struct mt7915_dev *dev, struct sk_buff *skb,
 
 static int
 mt7915_mcu_sta_wtbl_tlv(struct mt7915_dev *dev, struct sk_buff *skb,
-			struct ieee80211_vif *vif, struct ieee80211_sta *sta)
+			struct ieee80211_vif *vif, struct ieee80211_sta *sta,
+			struct mt76_wcid *wcid)
 {
 	struct mt7915_vif *mvif = (struct mt7915_vif *)vif->drv_priv;
-	struct mt7915_sta *msta;
 	struct wtbl_req_hdr *wtbl_hdr;
-	struct mt76_wcid *wcid;
 	struct tlv *tlv;
 
-	msta = sta ? (struct mt7915_sta *)sta->drv_priv : &mvif->sta;
-	wcid = sta ? &msta->wcid : NULL;
-
 	tlv = mt76_connac_mcu_add_tlv(skb, STA_REC_WTBL, sizeof(struct tlv));
-	wtbl_hdr = mt76_connac_mcu_alloc_wtbl_req(&dev->mt76, &msta->wcid,
+	wtbl_hdr = mt76_connac_mcu_alloc_wtbl_req(&dev->mt76, wcid,
 						  WTBL_RESET_AND_SET, tlv,
 						  &skb);
 	if (IS_ERR(wtbl_hdr))
@@ -1188,7 +1184,8 @@ mt7915_mcu_sta_wtbl_tlv(struct mt7915_dev *dev, struct sk_buff *skb,
 
 	mt76_connac_mcu_wtbl_generic_tlv(&dev->mt76, skb, vif, sta, tlv,
 					 wtbl_hdr);
-	mt76_connac_mcu_wtbl_hdr_trans_tlv(skb, vif, wcid, tlv, wtbl_hdr);
+	mt76_connac_mcu_wtbl_hdr_trans_tlv(skb, vif, sta ? wcid : NULL, tlv,
+					   wtbl_hdr);
 	if (sta)
 		mt76_connac_mcu_wtbl_ht_tlv(&dev->mt76, skb, sta, tlv,
 					    wtbl_hdr, mvif->cap.ht_ldpc,
@@ -1560,15 +1557,14 @@ int mt7915_mcu_add_smps(struct mt7915_dev *dev, struct ieee80211_vif *vif,
 
 static int
 mt7915_mcu_set_spe_idx(struct mt7915_dev *dev, struct ieee80211_vif *vif,
-		       struct ieee80211_sta *sta)
+		       struct ieee80211_sta *sta, struct mt76_wcid *wcid)
 {
 	struct mt7915_vif *mvif = (struct mt7915_vif *)vif->drv_priv;
-	struct mt7915_sta *msta = (struct mt7915_sta *)sta->drv_priv;
 	struct mt76_phy *mphy = mvif->phy->mt76;
 	u8 spe_idx = mt76_connac_spe_idx(mphy->antenna_mask);
 
-	return mt7915_mcu_set_fixed_rate_ctrl(dev, vif, sta, &msta->wcid,
-					      &spe_idx, RATE_PARAM_SPE_UPDATE);
+	return mt7915_mcu_set_fixed_rate_ctrl(dev, vif, sta, wcid, &spe_idx,
+					      RATE_PARAM_SPE_UPDATE);
 }
 
 static int
@@ -1658,7 +1654,7 @@ mt7915_mcu_add_rate_ctrl_fixed(struct mt7915_dev *dev,
 			return ret;
 	}
 
-	return mt7915_mcu_set_spe_idx(dev, vif, sta);
+	return mt7915_mcu_set_spe_idx(dev, vif, sta, wcid);
 }
 
 static void
@@ -1864,7 +1860,7 @@ int __mt7915_mcu_add_sta(struct mt7915_dev *dev, struct ieee80211_vif *vif,
 	}
 
 	if (newly || conn_state != CONN_STATE_DISCONNECT) {
-		ret = mt7915_mcu_sta_wtbl_tlv(dev, skb, vif, sta);
+		ret = mt7915_mcu_sta_wtbl_tlv(dev, skb, vif, sta, wcid);
 		if (ret) {
 			dev_kfree_skb(skb);
 			return ret;
