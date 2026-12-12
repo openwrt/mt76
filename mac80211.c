@@ -1356,6 +1356,9 @@ void mt76_wcid_key_setup(struct mt76_dev *dev, struct mt76_wcid *wcid,
 	/* robust management frame */
 	mt76_key_rx_pn_get(key, -1, wcid->rx_key_pn[i]);
 
+	memset(&wcid->rx_mgmt_pn, 0, sizeof(wcid->rx_mgmt_pn));
+	wcid->rx_mgmt_pn.enabled = dev->drv->drv_flags & MT_DRV_RX_MGMT_PN_EARLY;
+
 	spin_unlock_bh(&dev->rx_lock);
 }
 EXPORT_SYMBOL(mt76_wcid_key_setup);
@@ -1457,15 +1460,84 @@ mt76_rx_group_pn(struct mt76_rx_status *status, int security_idx)
 	return group_pn->pn[status->key_id][security_idx];
 }
 
+static void
+mt76_rx_mgmt_pn_raise(struct mt76_rx_mgmt_pn *mgmt_pn, u64 *counter, u64 pn)
+{
+	int i;
+
+	*counter = max(*counter, pn);
+	for (i = 0; i < ARRAY_SIZE(mgmt_pn->early); i++)
+		if (mgmt_pn->early[i].pn <= *counter)
+			mgmt_pn->early[i].pn = 0;
+}
+
+static void
+mt76_rx_mgmt_pn_early_add(struct mt76_rx_mgmt_pn *mgmt_pn, u64 *counter,
+			  u64 pn, u64 now)
+{
+	struct mt76_rx_pn_early *slot = &mgmt_pn->early[0];
+	int i;
+
+	for (i = 1; i < ARRAY_SIZE(mgmt_pn->early); i++)
+		if (mgmt_pn->early[i].pn < slot->pn)
+			slot = &mgmt_pn->early[i];
+
+	if (slot->pn > pn) {
+		mt76_rx_mgmt_pn_raise(mgmt_pn, counter, pn);
+		return;
+	}
+
+	mt76_rx_mgmt_pn_raise(mgmt_pn, counter, slot->pn);
+	slot->pn = pn;
+	slot->stamp = now;
+}
+
+/* deviates from IEEE 802.11-2024, 12.5.2.4.4 f) */
+static bool
+mt76_rx_mgmt_pn_check(struct mt76_rx_mgmt_pn *mgmt_pn,
+		      struct mt76_rx_status *status, u8 *rx_pn)
+{
+	unsigned long timeout = msecs_to_jiffies(MT76_RX_MGMT_PN_EARLY_MS);
+	u64 counter = get_unaligned_be48(rx_pn);
+	u64 pn = get_unaligned_be48(status->iv);
+	u64 now = get_jiffies_64();
+	bool valid = true;
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(mgmt_pn->early); i++) {
+		struct mt76_rx_pn_early *early = &mgmt_pn->early[i];
+
+		if (early->pn && !time_before64(now, early->stamp + timeout))
+			mt76_rx_mgmt_pn_raise(mgmt_pn, &counter, early->pn);
+	}
+
+	if (pn <= counter)
+		valid = false;
+	for (i = 0; i < ARRAY_SIZE(mgmt_pn->early); i++)
+		if (mgmt_pn->early[i].pn == pn)
+			valid = false;
+
+	if (valid && status->misrouted &&
+	    (status->flag & RX_FLAG_IV_STRIPPED))
+		mt76_rx_mgmt_pn_early_add(mgmt_pn, &counter, pn, now);
+	else if (valid)
+		mt76_rx_mgmt_pn_raise(mgmt_pn, &counter, pn);
+
+	put_unaligned_be48(counter, rx_pn);
+
+	return valid;
+}
+
 void mt76_check_ccmp_pn(struct sk_buff *skb)
 {
 	struct mt76_rx_status *status = (struct mt76_rx_status *)skb->cb;
+	struct mt76_rx_mgmt_pn *mgmt_pn = NULL;
 	struct mt76_wcid *wcid = status->wcid;
 	struct ieee80211_hdr *hdr;
 	int security_idx;
 	bool group;
+	bool valid;
 	u8 *rx_pn;
-	int ret;
 
 	if (!(status->flag & RX_FLAG_DECRYPTED))
 		return;
@@ -1511,24 +1583,34 @@ void mt76_check_ccmp_pn(struct sk_buff *skb)
 
 skip_hdr_check:
 	/* the links of an MLD peer share one PN space per pairwise key */
-	if (group)
+	if (group) {
 		rx_pn = mt76_rx_group_pn(status, security_idx);
-	else if (wcid->rx_check_pn)
-		rx_pn = mt76_wcid_primary(wcid)->rx_key_pn[security_idx];
-	else
+	} else if (wcid->rx_check_pn) {
+		struct mt76_wcid *pn_wcid = mt76_wcid_primary(wcid);
+
+		rx_pn = pn_wcid->rx_key_pn[security_idx];
+		if (security_idx == IEEE80211_NUM_TIDS &&
+		    pn_wcid->rx_mgmt_pn.enabled)
+			mgmt_pn = &pn_wcid->rx_mgmt_pn;
+	} else {
 		return;
+	}
 	if (!rx_pn)
 		return;
 
 	BUILD_BUG_ON(sizeof(status->iv) != sizeof(wcid->rx_key_pn[0]));
 	BUILD_BUG_ON(sizeof(status->iv) != sizeof(wcid->rx_group_pn->pn[0][0]));
-	ret = memcmp(status->iv, rx_pn, sizeof(status->iv));
-	if (ret <= 0) {
+	if (mgmt_pn)
+		valid = mt76_rx_mgmt_pn_check(mgmt_pn, status, rx_pn);
+	else
+		valid = memcmp(status->iv, rx_pn, sizeof(status->iv)) > 0;
+	if (!valid) {
 		status->flag |= RX_FLAG_ONLY_MONITOR;
 		return;
 	}
 
-	memcpy(rx_pn, status->iv, sizeof(status->iv));
+	if (!mgmt_pn)
+		memcpy(rx_pn, status->iv, sizeof(status->iv));
 
 	if (status->flag & RX_FLAG_IV_STRIPPED)
 		status->flag |= RX_FLAG_PN_VALIDATED;

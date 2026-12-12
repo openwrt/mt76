@@ -405,6 +405,21 @@ struct mt76_rx_group_pn {
 	u8 pn[4][IEEE80211_NUM_TIDS][6];
 };
 
+#define MT76_RX_MGMT_PN_EARLY_MS	200
+
+/* a PN above the counter from a frame that the driver marks as misrouted,
+ * 0 in a free entry
+ */
+struct mt76_rx_pn_early {
+	u64 pn;
+	u64 stamp;
+};
+
+struct mt76_rx_mgmt_pn {
+	struct mt76_rx_pn_early early[2];
+	bool enabled;
+};
+
 struct mt76_wcid {
 	struct mt76_rx_tid __rcu *aggr[IEEE80211_NUM_TIDS];
 
@@ -435,6 +450,7 @@ struct mt76_wcid {
 
 	u8 rx_check_pn;
 	u8 rx_key_pn[IEEE80211_NUM_TIDS + 1][6];
+	struct mt76_rx_mgmt_pn rx_mgmt_pn;
 	struct mt76_rx_group_pn *rx_group_pn;
 	u16 cipher;
 	u16 tx_inflight_limit;
@@ -576,6 +592,7 @@ struct mt76_hw_cap {
 #define MT_DRV_HW_PS_BUFFERING		BIT(7)
 #define MT_DRV_KEEP_REPLAYED_STA	BIT(8)
 #define MT_DRV_TX_INFLIGHT_LIMIT	BIT(9)
+#define MT_DRV_RX_MGMT_PN_EARLY		BIT(10)
 
 struct mt76_driver_ops {
 	u32 drv_flags;
@@ -812,7 +829,7 @@ struct mt76_rx_status {
 	};
 
 	u8 amsdu:1, first_amsdu:1, last_amsdu:1, skip_pn_check:1, group:1,
-	   key_id:2;
+	   key_id:2, misrouted:1;
 	u8 rate_idx;
 	u8 nss:5, band:3;
 	u8 chains;
