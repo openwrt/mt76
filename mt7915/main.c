@@ -203,6 +203,38 @@ static void mt7915_init_bitrate_mask(struct ieee80211_vif *vif)
 	}
 }
 
+static bool mt7915_wed_wds_active(struct mt7915_dev *dev)
+{
+	return mtk_wed_device_active(&dev->mt76.mmio.wed) &&
+	       !is_mt7915(&dev->mt76);
+}
+
+static bool mt7915_wcid_is_wds(int idx)
+{
+	return idx >= MT76_WED_WDS_MIN && idx < MT76_WED_WDS_MAX;
+}
+
+static int mt7915_wcid_wds_alloc(struct mt7915_dev *dev)
+{
+	return __mt76_wcid_alloc(dev->mt76.wcid_mask, MT76_WED_WDS_MIN,
+				 MT76_WED_WDS_MAX);
+}
+
+static int mt7915_wcid_alloc(struct mt7915_dev *dev, int size)
+{
+	u32 *mask = dev->mt76.wcid_mask;
+	int idx;
+
+	if (!mt7915_wed_wds_active(dev))
+		return mt76_wcid_alloc(mask, size);
+
+	idx = mt76_wcid_alloc(mask, MT76_WED_WDS_MIN);
+	if (idx < 0)
+		idx = __mt76_wcid_alloc(mask, MT76_WED_WDS_MAX, size);
+
+	return idx;
+}
+
 static int mt7915_add_interface(struct ieee80211_hw *hw,
 				struct ieee80211_vif *vif)
 {
@@ -248,7 +280,7 @@ static int mt7915_add_interface(struct ieee80211_hw *hw,
 	dev->mt76.vif_mask |= BIT_ULL(mvif->mt76.idx);
 	phy->omac_mask |= BIT_ULL(mvif->mt76.omac_idx);
 
-	idx = mt76_wcid_alloc(dev->mt76.wcid_mask, mt7915_wtbl_size(dev));
+	idx = mt7915_wcid_alloc(dev, mt7915_wtbl_size(dev));
 	if (idx < 0) {
 		ret = -ENOSPC;
 		goto err;
@@ -768,16 +800,13 @@ int mt7915_mac_sta_add(struct mt76_dev *mdev, struct ieee80211_vif *vif,
 	struct mt7915_sta *msta = (struct mt7915_sta *)sta->drv_priv;
 	struct mt7915_vif *mvif = (struct mt7915_vif *)vif->drv_priv;
 	bool ext_phy = mvif->phy != &dev->phy;
-	int idx;
+	int idx = -1;
 
-	if (mtk_wed_device_active(&dev->mt76.mmio.wed) &&
-	    !is_mt7915(&dev->mt76) &&
+	if (mt7915_wed_wds_active(dev) &&
 	    test_bit(MT_WCID_FLAG_4ADDR, &msta->wcid.flags))
-		idx = __mt76_wcid_alloc(mdev->wcid_mask, MT76_WED_WDS_MIN,
-					MT76_WED_WDS_MAX);
-	else
-		idx = mt76_wcid_alloc(mdev->wcid_mask, MT7915_WTBL_STA);
-
+		idx = mt7915_wcid_wds_alloc(dev);
+	if (idx < 0)
+		idx = mt7915_wcid_alloc(dev, MT7915_WTBL_STA);
 	if (idx < 0)
 		return -ENOSPC;
 
@@ -1361,7 +1390,6 @@ static void mt7915_sta_wed_set_4addr(struct ieee80211_hw *hw,
 				     struct ieee80211_sta *sta)
 {
 	struct mt7915_sta *msta = (struct mt7915_sta *)sta->drv_priv;
-	int min = MT76_WED_WDS_MIN, max = MT76_WED_WDS_MAX;
 	struct mt7915_dev *dev = mt7915_hw_dev(hw);
 	struct mt7915_wds_key_data kd = {
 		.sta = sta,
@@ -1372,14 +1400,11 @@ static void mt7915_sta_wed_set_4addr(struct ieee80211_hw *hw,
 
 	lockdep_assert_held(&dev->mt76.mutex);
 
-	if (is_mt7915(&dev->mt76))
-		return;
-
 	prev_idx = msta->wcid.idx;
-	if (prev_idx >= min && prev_idx < max)
+	if (mt7915_wcid_is_wds(prev_idx))
 		return;
 
-	idx = __mt76_wcid_alloc(dev->mt76.wcid_mask, min, max);
+	idx = mt7915_wcid_wds_alloc(dev);
 	if (idx < 0)
 		return;
 
@@ -1442,7 +1467,7 @@ static void mt7915_sta_set_4addr(struct ieee80211_hw *hw,
 	else
 		clear_bit(MT_WCID_FLAG_4ADDR, &msta->wcid.flags);
 
-	if (mtk_wed_device_active(&dev->mt76.mmio.wed) && enabled)
+	if (mt7915_wed_wds_active(dev) && enabled)
 		mt7915_sta_wed_set_4addr(hw, vif, sta);
 
 	if (msta->wcid.sta)
@@ -1916,8 +1941,7 @@ mt7915_net_fill_forward_path(struct ieee80211_hw *hw,
 		if (msta->wcid.idx > 0xff)
 			return -EIO;
 	} else if (test_bit(MT_WCID_FLAG_4ADDR, &msta->wcid.flags) &&
-		   (msta->wcid.idx < MT76_WED_WDS_MIN ||
-		    msta->wcid.idx >= MT76_WED_WDS_MAX)) {
+		   !mt7915_wcid_is_wds(msta->wcid.idx)) {
 		return -EIO;
 	}
 
