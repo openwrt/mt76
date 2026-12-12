@@ -1147,6 +1147,7 @@ EXPORT_SYMBOL_GPL(mt76_phy_chandef_set);
 int __mt76_set_channel(struct mt76_phy *phy, struct cfg80211_chan_def *chandef,
 		       bool offchannel)
 {
+	bool was_offchannel = phy->offchannel;
 	struct mt76_dev *dev = phy->dev;
 	int timeout = HZ / 5;
 	int ret;
@@ -1173,6 +1174,12 @@ int __mt76_set_channel(struct mt76_phy *phy, struct cfg80211_chan_def *chandef,
 		memset(phy->chan_state, 0, sizeof(*phy->chan_state));
 
 	ret = dev->drv->set_channel(phy);
+
+	/* The tx worker took the txqs of this phy off the schedule while
+	 * it was off-channel
+	 */
+	if (was_offchannel && !offchannel)
+		mt76_txq_return_all(phy);
 
 	clear_bit(MT76_RESET, &phy->state);
 	mt76_worker_enable(&dev->tx_worker);

@@ -734,6 +734,47 @@ void mt76_txq_schedule(struct mt76_phy *phy, enum mt76_txq_id qid)
 }
 EXPORT_SYMBOL_GPL(mt76_txq_schedule);
 
+static void
+mt76_txq_return_phy(struct mt76_phy *phy, struct ieee80211_txq *txq)
+{
+	struct mt76_txq *mtxq;
+	struct mt76_wcid *wcid;
+
+	if (!txq)
+		return;
+
+	mtxq = (struct mt76_txq *)txq->drv_priv;
+	wcid = __mt76_wcid_ptr(phy->dev, mtxq->wcid);
+	if (wcid && mt76_dev_phy(phy->dev, wcid->phy_idx) == phy)
+		ieee80211_return_txq(phy->hw, txq, false);
+}
+
+static void mt76_txq_return_sta(void *data, struct ieee80211_sta *sta)
+{
+	struct mt76_phy *phy = data;
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(sta->txq); i++)
+		mt76_txq_return_phy(phy, sta->txq[i]);
+}
+
+static void
+mt76_txq_return_vif(void *data, u8 *mac, struct ieee80211_vif *vif)
+{
+	struct mt76_phy *phy = data;
+
+	mt76_txq_return_phy(phy, vif->txq);
+	mt76_txq_return_phy(phy, vif->txq_mgmt);
+}
+
+void mt76_txq_return_all(struct mt76_phy *phy)
+{
+	ieee80211_iterate_stations_atomic(phy->hw, mt76_txq_return_sta, phy);
+	ieee80211_iterate_active_interfaces_atomic(phy->hw,
+						   IEEE80211_IFACE_ITER_NORMAL,
+						   mt76_txq_return_vif, phy);
+}
+
 static bool
 mt76_tx_ps_bufferable(struct sk_buff *skb)
 {
