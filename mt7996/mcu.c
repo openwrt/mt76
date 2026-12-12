@@ -991,7 +991,7 @@ mt7996_mcu_ps_transition(struct mt7996_dev *dev, u16 wcid_idx, bool ps)
 	if (ps && READ_ONCE(msta_link->twt.flowid_mask))
 		return;
 
-	mt76_sta_ps_transition(&dev->mt76, wcid, ps);
+	mt7996_mac_sta_ps_set(dev, wcid, ps);
 }
 
 static void
@@ -1064,7 +1064,7 @@ mt7996_mcu_rx_ps_sync(struct mt7996_dev *dev, struct sk_buff *skb)
 					continue;
 
 				ps = bitmap[i / 8] & BIT(i % 8);
-				mt76_sta_ps_transition(&dev->mt76, wcid, ps);
+				mt7996_mac_sta_ps_set(dev, wcid, ps);
 			}
 			break;
 		}

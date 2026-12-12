@@ -2538,6 +2538,15 @@ mt7996_mac_reset_sta_iter(void *data, struct ieee80211_sta *sta)
 		mt7996_mac_sta_remove_link(dev, sta, i, true);
 }
 
+void mt7996_mac_sta_ps_set(struct mt7996_dev *dev, struct mt76_wcid *wcid,
+			   bool ps)
+{
+	mt76_sta_ps_transition(&dev->mt76, wcid, ps);
+	if (wcid == mt76_wcid_primary(wcid))
+		mt76_wcid_tx_limit_set(&dev->mt76, wcid,
+				       ps ? MT_PS_TX_LIMIT : 0);
+}
+
 static void
 mt7996_mac_reset_sta_ps(struct mt7996_dev *dev)
 {
@@ -2551,7 +2560,7 @@ mt7996_mac_reset_sta_ps(struct mt7996_dev *dev)
 		    !test_bit(MT_WCID_FLAG_PS, &wcid->flags))
 			continue;
 
-		mt76_sta_ps_transition(&dev->mt76, wcid, false);
+		mt7996_mac_sta_ps_set(dev, wcid, false);
 	}
 	rcu_read_unlock();
 }
