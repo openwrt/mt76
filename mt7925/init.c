@@ -333,6 +333,7 @@ int mt7925_register_device(struct mt792x_dev *dev)
 	timer_setup(&dev->phy.roc_timer, mt792x_roc_timer, 0);
 	init_waitqueue_head(&dev->phy.roc_wait);
 	spin_lock_init(&dev->phy.roc_lock);
+	dev->phy.roc_expiry_token = -1;
 
 	dev->pm.idle_timeout = MT792x_PM_TIMEOUT;
 	dev->pm.stats.last_wake_event = jiffies;

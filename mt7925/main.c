@@ -576,12 +576,15 @@ static void mt7925_roc_abort_all(struct mt792x_phy *phy, u8 token, u8 bss_idx)
 	}
 }
 
-static bool mt7925_roc_clear(struct mt792x_phy *phy)
+static bool mt7925_roc_clear(struct mt792x_phy *phy, bool *report)
 {
 	bool active;
 
 	spin_lock_bh(&phy->roc_lock);
 	active = test_and_clear_bit(MT76_STATE_ROC, &phy->mt76->state);
+	if (report)
+		*report = phy->roc_expiry_token == phy->roc_token_id;
+	phy->roc_expiry_token = -1;
 	spin_unlock_bh(&phy->roc_lock);
 
 	return active;
@@ -601,8 +604,9 @@ static bool mt7925_roc_granted(struct mt792x_phy *phy)
 void mt7925_roc_abort_sync(struct mt792x_dev *dev)
 {
 	struct mt792x_phy *phy = &dev->phy;
+	bool report;
 
-	if (!mt7925_roc_clear(phy))
+	if (!mt7925_roc_clear(phy, &report))
 		return;
 
 	timer_delete_sync(&phy->roc_timer);
@@ -611,54 +615,27 @@ void mt7925_roc_abort_sync(struct mt792x_dev *dev)
 
 	mt7925_roc_abort_all(phy, phy->roc_token_id, phy->roc_bss_idx);
 
-	if (phy->roc_notify)
-		ieee80211_remain_on_channel_expired(mt76_hw(dev));
+	if (report)
+		ieee80211_remain_on_channel_expired(phy->mt76->hw);
 }
 EXPORT_SYMBOL_GPL(mt7925_roc_abort_sync);
 
-void mt7925_roc_work(struct work_struct *work)
-{
-	struct mt792x_phy *phy;
-	u8 token, bss_idx;
-	bool active;
-
-	phy = (struct mt792x_phy *)container_of(work, struct mt792x_phy,
-						roc_work);
-
-	spin_lock_bh(&phy->roc_lock);
-	token = phy->roc_token_id;
-	bss_idx = phy->roc_bss_idx;
-	active = test_and_clear_bit(MT76_STATE_ROC, &phy->mt76->state);
-	spin_unlock_bh(&phy->roc_lock);
-
-	if (!active)
-		return;
-
-	/* Before the abort round trip, so that no mgmt_tx joins the dead ROC */
-	ieee80211_remain_on_channel_expired(phy->mt76->hw);
-
-	mt792x_mutex_acquire(phy->dev);
-	mt7925_roc_abort_all(phy, token, bss_idx);
-	mt792x_mutex_release(phy->dev);
-}
-
 static int mt7925_abort_roc(struct mt792x_phy *phy,
-			    struct mt792x_bss_conf *mconf)
+			    struct mt792x_bss_conf *mconf, bool cancel)
 {
-	bool aborted;
+	bool report = false;
 	int err = 0;
 
 	timer_delete_sync(&phy->roc_timer);
 	cancel_work_sync(&phy->roc_work);
 
 	mt792x_mutex_acquire(phy->dev);
-	aborted = mt7925_roc_clear(phy);
-	if (aborted)
+	if (mt7925_roc_clear(phy, cancel ? NULL : &report))
 		err = mt7925_mcu_abort_roc(phy, mconf->mt76.idx,
 					   phy->roc_token_id);
 	mt792x_mutex_release(phy->dev);
 
-	if (aborted && phy->roc_notify)
+	if (report)
 		ieee80211_remain_on_channel_expired(phy->mt76->hw);
 
 	return err;
@@ -667,22 +644,71 @@ static int mt7925_abort_roc(struct mt792x_phy *phy,
 /* Callers hold the mutex that mt7925_roc_work() takes, so no cancel_work_sync() */
 static void mt7925_roc_stale_reclaim(struct mt792x_phy *phy)
 {
-	u8 token = phy->roc_token_id;
+	bool expired, notify = false;
+	u8 token, bss_idx;
 
-	if (!test_bit(MT76_STATE_ROC, &phy->mt76->state) ||
-	    timer_pending(&phy->roc_timer))
+	spin_lock_bh(&phy->roc_lock);
+	token = phy->roc_token_id;
+	bss_idx = phy->roc_bss_idx;
+	expired = test_bit(MT76_STATE_ROC, &phy->mt76->state) &&
+		  !timer_pending(&phy->roc_timer);
+	if (expired) {
+		clear_bit(MT76_STATE_ROC, &phy->mt76->state);
+		notify = phy->roc_expiry_token == token;
+		phy->roc_expiry_token = -1;
+	}
+	spin_unlock_bh(&phy->roc_lock);
+
+	if (!expired)
 		return;
 
 	timer_delete_sync(&phy->roc_timer);
 	cancel_work(&phy->roc_work);
 
-	if (!mt7925_roc_clear(phy))
-		return;
+	mt7925_roc_abort_all(phy, token, bss_idx);
 
-	mt7925_roc_abort_all(phy, token, phy->roc_bss_idx);
-
-	if (phy->roc_notify)
+	if (notify)
 		ieee80211_remain_on_channel_expired(phy->mt76->hw);
+}
+
+void mt7925_roc_work(struct work_struct *work)
+{
+	struct mt792x_phy *phy;
+	bool abort = false;
+	u8 bss_idx = 0;
+	int token;
+
+	phy = (struct mt792x_phy *)container_of(work, struct mt792x_phy,
+						roc_work);
+
+	spin_lock_bh(&phy->roc_lock);
+	token = phy->roc_expiry_token;
+	if (token == phy->roc_token_id &&
+	    test_bit(MT76_STATE_ROC, &phy->mt76->state) &&
+	    !timer_pending(&phy->roc_timer))
+		phy->roc_expiry_token = -1;
+	else
+		token = -1;
+	spin_unlock_bh(&phy->roc_lock);
+
+	/* Before the abort round trip, so that no mgmt_tx joins the dead ROC */
+	if (token >= 0)
+		ieee80211_remain_on_channel_expired(phy->mt76->hw);
+
+	mt792x_mutex_acquire(phy->dev);
+	spin_lock_bh(&phy->roc_lock);
+	if (token == phy->roc_token_id &&
+	    test_and_clear_bit(MT76_STATE_ROC, &phy->mt76->state)) {
+		bss_idx = phy->roc_bss_idx;
+		abort = true;
+	}
+	spin_unlock_bh(&phy->roc_lock);
+
+	if (abort)
+		mt7925_roc_abort_all(phy, token, bss_idx);
+	else
+		mt7925_roc_stale_reclaim(phy);
+	mt792x_mutex_release(phy->dev);
 }
 
 static int mt7925_set_roc(struct mt792x_phy *phy,
@@ -705,18 +731,19 @@ static int mt7925_set_roc(struct mt792x_phy *phy,
 	token = ++phy->roc_token_id;
 	phy->roc_bss_idx = mconf->mt76.idx;
 	phy->roc_grant = false;
+	phy->roc_expiry_token = -1;
 	phy->roc_notify = type == MT7925_ROC_REQ_ROC;
 	spin_unlock_bh(&phy->roc_lock);
 
 	err = mt7925_mcu_set_roc(phy, mconf, chan, duration, type, token);
 	if (err < 0) {
-		mt7925_roc_clear(phy);
+		mt7925_roc_clear(phy, NULL);
 		goto out;
 	}
 
 	if (!wait_event_timeout(phy->roc_wait,
 				mt7925_roc_granted(phy), 4 * HZ)) {
-		mt7925_roc_clear(phy);
+		mt7925_roc_clear(phy, NULL);
 		timer_delete_sync(&phy->roc_timer);
 		mt7925_mcu_abort_roc(phy, mconf->mt76.idx, phy->roc_token_id);
 		err = -ETIMEDOUT;
@@ -733,6 +760,8 @@ static int mt7925_set_mlo_roc(struct mt792x_phy *phy,
 	int err;
 	u8 token;
 
+	mt7925_roc_stale_reclaim(phy);
+
 	spin_lock_bh(&phy->roc_lock);
 	if (WARN_ON_ONCE(test_and_set_bit(MT76_STATE_ROC, &phy->mt76->state))) {
 		spin_unlock_bh(&phy->roc_lock);
@@ -742,18 +771,19 @@ static int mt7925_set_mlo_roc(struct mt792x_phy *phy,
 	token = ++phy->roc_token_id;
 	phy->roc_bss_idx = mconf->mt76.idx;
 	phy->roc_grant = false;
+	phy->roc_expiry_token = -1;
 	phy->roc_notify = false;
 	spin_unlock_bh(&phy->roc_lock);
 
 	err = mt7925_mcu_set_mlo_roc(phy, mconf, sel_links, 5, token);
 	if (err < 0) {
-		mt7925_roc_clear(phy);
+		mt7925_roc_clear(phy, NULL);
 		goto out;
 	}
 
 	if (!wait_event_timeout(phy->roc_wait,
 				mt7925_roc_granted(phy), 4 * HZ)) {
-		mt7925_roc_clear(phy);
+		mt7925_roc_clear(phy, NULL);
 		timer_delete_sync(&phy->roc_timer);
 		mt7925_mcu_abort_roc(phy, mconf->mt76.idx, phy->roc_token_id);
 		err = -ETIMEDOUT;
@@ -787,9 +817,7 @@ static int mt7925_cancel_remain_on_channel(struct ieee80211_hw *hw,
 	struct mt792x_vif *mvif = (struct mt792x_vif *)vif->drv_priv;
 	struct mt792x_phy *phy = mt792x_hw_phy(hw);
 
-	phy->roc_notify = false;
-
-	return mt7925_abort_roc(phy, &mvif->bss_conf);
+	return mt7925_abort_roc(phy, &mvif->bss_conf, true);
 }
 
 static int mt7925_set_link_key(struct ieee80211_hw *hw, enum set_key_cmd cmd,
@@ -1433,7 +1461,7 @@ mt7925_mac_set_links(struct mt76_dev *mdev, struct ieee80211_vif *vif)
 
 	if (band == NL80211_BAND_2GHZ ||
 	    (band == NL80211_BAND_5GHZ && secondary_band == NL80211_BAND_6GHZ)) {
-		mt7925_abort_roc(mvif->phy, &mvif->bss_conf);
+		mt7925_abort_roc(mvif->phy, &mvif->bss_conf, false);
 
 		mt792x_mutex_acquire(dev);
 
@@ -1495,7 +1523,7 @@ int mt7925_mac_sta_event(struct mt76_dev *mdev, struct ieee80211_vif *vif,
 	if (mvif->roc_join_held && !sta->tdls &&
 	    (ev == MT76_STA_EVENT_AUTHORIZE || ev == MT76_STA_EVENT_DISASSOC)) {
 		mvif->roc_join_held = false;
-		mt7925_abort_roc(mvif->phy, &mvif->bss_conf);
+		mt7925_abort_roc(mvif->phy, &mvif->bss_conf, false);
 	}
 
 	switch (ev) {
@@ -2350,7 +2378,7 @@ out:
 
 	/* The FW asserts if the host never aborts a granted request */
 	if (roc_taken)
-		mt7925_abort_roc(mvif->phy, mconf);
+		mt7925_abort_roc(mvif->phy, mconf, false);
 
 	return err;
 }
@@ -2502,7 +2530,7 @@ static void mt7925_mgd_complete_tx(struct ieee80211_hw *hw,
 		return;
 	}
 
-	mt7925_abort_roc(mvif->phy, &mvif->bss_conf);
+	mt7925_abort_roc(mvif->phy, &mvif->bss_conf, false);
 }
 
 static void mt7925_vif_cfg_changed(struct ieee80211_hw *hw,
@@ -3010,7 +3038,7 @@ void mt7925_csa_work(struct work_struct *work)
 	mt792x_mutex_release(dev);
 
 	if (roc_started)
-		mt7925_abort_roc(mvif->phy, mconf);
+		mt7925_abort_roc(mvif->phy, mconf, false);
 
 	ieee80211_chswitch_done(vif, !ret, link_id);
 }
