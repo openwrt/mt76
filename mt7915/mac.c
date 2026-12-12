@@ -260,6 +260,15 @@ mt7915_wed_check_ppe(struct mt7915_dev *dev, struct mt76_queue *q,
 				 msta->wcid.idx);
 }
 
+/* The hardware reads PN0 and PN1 of a protected Action frame as category and
+ * action. These match a VHT or an HE Compressed Beamforming report.
+ */
+static bool
+mt7915_mac_rx_pn_bf_report(const u8 *iv)
+{
+	return !iv[4] && (iv[5] == 0x15 || iv[5] == 0x1e);
+}
+
 static int
 mt7915_mac_fill_rx(struct mt7915_dev *dev, struct sk_buff *skb,
 		   enum mt76_rxq_id q, u32 *info)
@@ -404,6 +413,11 @@ mt7915_mac_fill_rx(struct mt7915_dev *dev, struct sk_buff *skb,
 		if ((u8 *)rxd - skb->data >= skb->len)
 			return -EINVAL;
 	}
+
+	status->misrouted = q == MT_RXQ_MCU &&
+			    (rxd2 & MT_RXD2_NORMAL_BF_REPORT) &&
+			    (status->flag & RX_FLAG_DECRYPTED) &&
+			    mt7915_mac_rx_pn_bf_report(status->iv);
 
 	if (rxd1 & MT_RXD1_NORMAL_GROUP_2) {
 		status->timestamp = le32_to_cpu(rxd[0]);
