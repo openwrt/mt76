@@ -1358,6 +1358,9 @@ mt7915_set_bitrate_mask(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 	return 0;
 }
 
+/* covers the frames in flight and the WED frames during the PN set command */
+#define MT7915_WDS_PN_MARGIN	BIT_ULL(20)
+
 struct mt7915_wds_key_data {
 	struct ieee80211_sta *sta;
 	struct mt76_wcid *wcid;
@@ -1393,6 +1396,7 @@ static int mt7915_sta_wds_entry_add(struct ieee80211_hw *hw,
 		.sta = sta,
 		.wcid = wcid,
 	};
+	u64 pn;
 	int ret;
 
 	ret = __mt7915_mcu_add_sta(dev, vif, sta, wcid, msta->conn_state, true);
@@ -1407,8 +1411,14 @@ static int mt7915_sta_wds_entry_add(struct ieee80211_hw *hw,
 	}
 
 	ieee80211_iter_keys(hw, vif, mt7915_sta_wds_key_iter, &kd);
+	if (kd.ret)
+		return kd.ret;
 
-	return kd.ret;
+	ret = mt7915_mcu_get_wtbl_pn(dev, &msta->wcid, &pn);
+	if (ret)
+		return ret;
+
+	return mt7915_mcu_set_wtbl_pn(dev, wcid, pn + MT7915_WDS_PN_MARGIN);
 }
 
 /* A WED with more than 256 WLAN entries finds the station of a frame by its
@@ -1439,12 +1449,14 @@ static void mt7915_sta_wed_set_4addr(struct ieee80211_hw *hw,
 	/* the new entry gets the state, the keys and the rate control of the
 	 * old one before the TX moves to it
 	 */
+	mt76_wcid_tx_hold_set(&dev->mt76, &msta->wcid, true);
 	wcid = msta->wcid;
 	wcid.idx = idx;
 	if (mt7915_sta_wds_entry_add(hw, vif, sta, &wcid)) {
 		__mt7915_mcu_add_sta(dev, vif, sta, &wcid,
 				     CONN_STATE_DISCONNECT, false);
 		mt76_wcid_mask_clear(dev->mt76.wcid_mask, idx);
+		mt76_wcid_tx_hold_set(&dev->mt76, &msta->wcid, false);
 		return;
 	}
 
@@ -1460,6 +1472,7 @@ static void mt7915_sta_wed_set_4addr(struct ieee80211_hw *hw,
 		mtxq = (struct mt76_txq *)sta->txq[i]->drv_priv;
 		mtxq->wcid = idx;
 	}
+	mt76_wcid_tx_hold_set(&dev->mt76, &msta->wcid, false);
 
 	synchronize_rcu();
 

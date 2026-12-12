@@ -1555,6 +1555,83 @@ int mt7915_mcu_add_smps(struct mt7915_dev *dev, struct ieee80211_vif *vif,
 					      RATE_PARAM_MMPS_UPDATE);
 }
 
+static struct sk_buff *
+mt7915_mcu_wtbl_pn_req(struct mt7915_dev *dev, struct mt76_wcid *wcid,
+		       int op, u64 pn)
+{
+	struct wtbl_req_hdr *wtbl_hdr;
+	__le64 val = cpu_to_le64(pn);
+	struct sk_buff *skb = NULL;
+	struct wtbl_pn *wpn;
+
+	wtbl_hdr = mt76_connac_mcu_alloc_wtbl_req(&dev->mt76, wcid, op, NULL,
+						  &skb);
+	if (IS_ERR(wtbl_hdr))
+		return ERR_CAST(wtbl_hdr);
+
+	wpn = (struct wtbl_pn *)mt76_connac_mcu_add_nested_tlv(skb, WTBL_PN,
+							       sizeof(*wpn),
+							       wtbl_hdr, NULL);
+	memcpy(wpn->pn, &val, sizeof(wpn->pn));
+
+	return skb;
+}
+
+/* the firmware writes the output TLV of a query this far after the header */
+#define MT7915_WTBL_QUERY_TLV_OFS	0x1c
+
+int mt7915_mcu_get_wtbl_pn(struct mt7915_dev *dev, struct mt76_wcid *wcid,
+			   u64 *pn)
+{
+	struct sk_buff *skb, *rskb;
+	struct wtbl_pn *res;
+	__le64 val = 0;
+	int ret;
+
+	skb = mt7915_mcu_wtbl_pn_req(dev, wcid, WTBL_QUERY, 0);
+	if (IS_ERR(skb))
+		return PTR_ERR(skb);
+
+	ret = mt76_mcu_skb_send_and_get_msg(&dev->mt76, skb,
+					    MCU_EXT_CMD(WTBL_UPDATE) |
+					    MT76_MCU_CMD_READ, true, &rskb);
+	if (ret)
+		return ret;
+
+	if (rskb->len < MT7915_WTBL_QUERY_TLV_OFS + sizeof(*res)) {
+		ret = -EINVAL;
+		goto out;
+	}
+
+	res = (struct wtbl_pn *)(rskb->data + MT7915_WTBL_QUERY_TLV_OFS);
+	if (le16_to_cpu(res->tag) != WTBL_PN ||
+	    le16_to_cpu(res->len) != sizeof(*res)) {
+		ret = -EINVAL;
+		goto out;
+	}
+
+	memcpy(&val, res->pn, sizeof(res->pn));
+	*pn = le64_to_cpu(val);
+
+out:
+	dev_kfree_skb(rskb);
+
+	return ret;
+}
+
+int mt7915_mcu_set_wtbl_pn(struct mt7915_dev *dev, struct mt76_wcid *wcid,
+			   u64 pn)
+{
+	struct sk_buff *skb;
+
+	skb = mt7915_mcu_wtbl_pn_req(dev, wcid, WTBL_SET, pn);
+	if (IS_ERR(skb))
+		return PTR_ERR(skb);
+
+	return mt76_mcu_skb_send_msg(&dev->mt76, skb,
+				     MCU_EXT_CMD(WTBL_UPDATE), true);
+}
+
 static int
 mt7915_mcu_set_spe_idx(struct mt7915_dev *dev, struct ieee80211_vif *vif,
 		       struct ieee80211_sta *sta, struct mt76_wcid *wcid)
