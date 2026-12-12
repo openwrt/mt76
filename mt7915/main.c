@@ -1429,7 +1429,7 @@ static void mt7915_sta_wed_set_4addr(struct ieee80211_hw *hw,
 	lockdep_assert_held(&dev->mt76.mutex);
 
 	prev_idx = msta->wcid.idx;
-	if (mt7915_wcid_is_wds(prev_idx))
+	if (mt7915_wcid_is_wds(prev_idx) || msta->twt.flowid_mask)
 		return;
 
 	idx = mt7915_wcid_wds_alloc(dev);
