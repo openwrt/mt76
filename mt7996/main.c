@@ -652,7 +652,8 @@ int mt7996_vif_link_add(struct mt76_phy *mphy, struct ieee80211_vif *vif,
 	else
 		mlink->basic_rates_idx = MT7996_BASIC_RATES_TBL;
 
-	mt7996_init_bitrate_mask(vif, link);
+	if (link != &mvif->deflink)
+		link->bitrate_mask = mvif->deflink.bitrate_mask;
 
 	mt7996_mcu_add_bss_info(phy, vif, link_conf, mlink, msta_link, true);
 	mt7996_mcu_set_qos_map(dev, mlink);
@@ -970,6 +971,7 @@ static int mt7996_add_interface(struct ieee80211_hw *hw,
 	}
 
 	mt76_vif_init(vif, &mvif->mt76);
+	mt7996_init_bitrate_mask(vif, &mvif->deflink);
 
 	vif->offload_flags |= IEEE80211_OFFLOAD_ENCAP_4ADDR;
 	mvif->mt76.deflink_id = IEEE80211_LINK_UNSPECIFIED;
@@ -3842,15 +3844,19 @@ static void mt7996_sta_rate_ctrl_update(void *data, struct ieee80211_sta *sta)
 {
 	struct mt7996_sta *msta = (struct mt7996_sta *)sta->drv_priv;
 	struct mt7996_rate_ctrl_iter_data *it = data;
-	struct mt7996_sta_link *msta_link;
+	unsigned int link_id;
 
 	if (msta->vif != it->mvif)
 		return;
 
-	msta_link = mt7996_sta_link(msta, msta->deflink_id);
-	if (msta_link)
-		mt7996_link_rate_ctrl_update(it->dev, msta_link,
-					     IEEE80211_RC_SUPP_RATES_CHANGED);
+	for (link_id = 0; link_id < ARRAY_SIZE(msta->link); link_id++) {
+		struct mt7996_sta_link *msta_link;
+
+		msta_link = mt7996_sta_link(msta, link_id);
+		if (msta_link)
+			mt7996_link_rate_ctrl_update(it->dev, msta_link,
+						     IEEE80211_RC_SUPP_RATES_CHANGED);
+	}
 }
 
 static int
@@ -3863,8 +3869,20 @@ mt7996_set_bitrate_mask(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 		.dev = dev,
 		.mvif = mvif,
 	};
+	unsigned int link_id;
 
-	mvif->deflink.bitrate_mask = *mask;
+	mutex_lock(&dev->mt76.mutex);
+
+	/* link 0 is deflink, whose mask the links added later take */
+	for (link_id = 0; link_id < IEEE80211_MLD_MAX_NUM_LINKS; link_id++) {
+		struct mt7996_vif_link *link;
+
+		link = mt7996_vif_link(dev, vif, link_id);
+		if (link)
+			link->bitrate_mask = *mask;
+	}
+
+	mutex_unlock(&dev->mt76.mutex);
 
 	/* if multiple rates across different preambles are given we can
 	 * reconfigure this info with all peers using sta_rec command with
