@@ -4042,20 +4042,18 @@ mt7996_mcu_add_rate_ctrl_fixed(struct mt7996_dev *dev, struct mt7996_sta *msta,
 	struct ieee80211_link_sta *link_sta;
 	struct cfg80211_bitrate_mask mask;
 	struct mt7996_sta_link *msta_link;
+	bool has_he, fixed_gi = false;
 	struct mt7996_vif_link *link;
 	struct sta_phy_uni phy = {};
 	struct ieee80211_sta *sta;
 	int ret, nrates = 0;
 	enum nl80211_band band;
 	struct mt76_phy *mphy;
-	bool has_he;
+	u8 i, gi, he_ltf;
+	bool fixed_ltf;
 
-#define __sta_phy_bitrate_mask_check(_mcs, _gi, _ht, _he)			\
+#define __sta_phy_bitrate_mask_check(_mcs, _ht)				\
 	do {									\
-		u8 i, gi = mask.control[band]._gi;				\
-		gi = (_he) ? gi : gi == NL80211_TXRATE_FORCE_SGI;		\
-		phy.sgi = gi;							\
-		phy.he_ltf = mask.control[band].he_ltf;				\
 		for (i = 0; i < ARRAY_SIZE(mask.control[band]._mcs); i++) {	\
 			if (!mask.control[band]._mcs[i])			\
 				continue;					\
@@ -4090,25 +4088,42 @@ mt7996_mcu_add_rate_ctrl_fixed(struct mt7996_dev *dev, struct mt7996_sta *msta,
 	mask = link->bitrate_mask;
 
 	if (has_he) {
-		__sta_phy_bitrate_mask_check(he_mcs, he_gi, 0, 1);
+		__sta_phy_bitrate_mask_check(he_mcs, 0);
 	} else if (link_sta->vht_cap.vht_supported) {
-		__sta_phy_bitrate_mask_check(vht_mcs, gi, 0, 0);
+		__sta_phy_bitrate_mask_check(vht_mcs, 0);
 	} else if (link_sta->ht_cap.ht_supported) {
-		__sta_phy_bitrate_mask_check(ht_mcs, gi, 1, 0);
+		__sta_phy_bitrate_mask_check(ht_mcs, 1);
 	} else {
 		nrates = hweight32(mask.control[band].legacy);
 		phy.mcs = ffs(mask.control[band].legacy) - 1;
 	}
 
-	rcu_read_unlock();
-
 #undef __sta_phy_bitrate_mask_check
 
+	if (has_he) {
+		gi = mask.control[band].he_gi;
+		fixed_gi = gi != GENMASK(7, 0);
+	} else if (link_sta->ht_cap.ht_supported) {
+		gi = mask.control[band].gi == NL80211_TXRATE_FORCE_SGI;
+		fixed_gi = mask.control[band].gi != NL80211_TXRATE_DEFAULT_GI;
+	}
+	he_ltf = mask.control[band].he_ltf;
+	fixed_ltf = has_he && he_ltf != GENMASK(7, 0);
+
+	/* one GI flag per bandwidth for HT and VHT, one 2-bit field per
+	 * bandwidth for HE
+	 */
+	for (i = 0; i <= link_sta->bandwidth; i++) {
+		if (fixed_gi)
+			phy.sgi |= gi << (i << has_he);
+		if (fixed_ltf)
+			phy.he_ltf |= he_ltf << (i << 1);
+	}
+
+	rcu_read_unlock();
+
 	/* fall back to auto rate control */
-	if (mask.control[band].gi == NL80211_TXRATE_DEFAULT_GI &&
-	    mask.control[band].he_gi == GENMASK(7, 0) &&
-	    mask.control[band].he_ltf == GENMASK(7, 0) &&
-	    nrates != 1)
+	if (!fixed_gi && !fixed_ltf && nrates != 1)
 		return 0;
 
 	/* fixed single rate */
@@ -4120,8 +4135,7 @@ mt7996_mcu_add_rate_ctrl_fixed(struct mt7996_dev *dev, struct mt7996_sta *msta,
 	}
 
 	/* fixed GI */
-	if (mask.control[band].gi != NL80211_TXRATE_DEFAULT_GI ||
-	    mask.control[band].he_gi != GENMASK(7, 0)) {
+	if (fixed_gi) {
 		ret = mt7996_mcu_set_fixed_field(dev, msta, &phy, link_id,
 						 RATE_PARAM_FIXED_GI);
 		if (ret)
@@ -4129,7 +4143,7 @@ mt7996_mcu_add_rate_ctrl_fixed(struct mt7996_dev *dev, struct mt7996_sta *msta,
 	}
 
 	/* fixed HE_LTF */
-	if (mask.control[band].he_ltf != GENMASK(7, 0)) {
+	if (fixed_ltf) {
 		ret = mt7996_mcu_set_fixed_field(dev, msta, &phy, link_id,
 						 RATE_PARAM_FIXED_HE_LTF);
 		if (ret)
