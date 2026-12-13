@@ -2691,7 +2691,6 @@ mt76_can_neg_ttlm(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 		    neg_ttlm->uplink[tid] != links)
 			return NEG_TTLM_RES_REJECT;
 
-	/* mac80211 limits the active links to the links of the mapping */
 	if ((links & vif->active_links) != vif->active_links)
 		return NEG_TTLM_RES_REJECT;
 
