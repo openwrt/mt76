@@ -492,34 +492,30 @@ static void mt7921_mac_tx_free(struct mt792x_dev *dev, void *data, int len)
 	struct sk_buff *skb, *tmp;
 	void *end = data + len;
 	LIST_HEAD(free_list);
+	u16 total, count = 0;
 	bool wake = false;
-	u8 i, count;
+	__le32 *cur_info;
 
 	/* clean DMA queues and unmap buffers first */
 	mt76_queue_tx_cleanup(dev, dev->mphy.q_tx[MT_TXQ_PSD], false);
 	mt76_queue_tx_cleanup(dev, dev->mphy.q_tx[MT_TXQ_BE], false);
 
-	count = le16_get_bits(free->ctrl, MT_TX_FREE_MSDU_CNT);
-	if (WARN_ON_ONCE((void *)&tx_info[count] > end))
-		return;
-
-	for (i = 0; i < count; i++) {
+	total = le16_get_bits(free->ctrl, MT_TX_FREE_MSDU_CNT);
+	for (cur_info = tx_info; count < total; cur_info++) {
 		u32 msdu, info;
 		u8 stat;
 
-		if (WARN_ON_ONCE((void *)&tx_info[i + 1] > end))
+		if (WARN_ON_ONCE((void *)cur_info >= end))
 			break;
-
-		info = le32_to_cpu(tx_info[i]);
 
 		/* 1'b1: new wcid pair.
 		 * 1'b0: msdu_id with the same 'wcid pair' as above.
 		 */
+		info = le32_to_cpu(*cur_info);
 		if (info & MT_TX_FREE_PAIR) {
 			struct mt792x_link_sta *mlink;
 			u16 idx;
 
-			count++;
 			idx = FIELD_GET(MT_TX_FREE_WLAN_ID, info);
 			wcid = mt76_wcid_ptr(dev, idx);
 			sta = wcid_to_sta(wcid);
@@ -541,6 +537,7 @@ static void mt7921_mac_tx_free(struct mt792x_dev *dev, void *data, int len)
 			wcid->stats.tx_failed += !!stat;
 		}
 
+		count++;
 		txwi = mt76_token_release(mdev, msdu, &wake);
 		if (!txwi)
 			continue;
