@@ -580,6 +580,9 @@ mt76u_process_rx_entry(struct mt76_dev *dev, struct mt76_queue *q,
 	if (!test_bit(MT76_STATE_INITIALIZED, &dev->phy.state))
 		return;
 
+	if (!urb->actual_length)
+		return;
+
 	len = mt76u_get_rx_entry_len(dev, data, urb->actual_length);
 	if (len < 0)
 		return;
@@ -672,10 +675,33 @@ mt76u_submit_rx_buf(struct mt76_dev *dev, enum mt76_rxq_id qid,
 	return usb_submit_urb(urb, GFP_ATOMIC);
 }
 
+/* q->head waits for a URB that was not submitted, so it has to go out before
+ * the ones behind it. Put it back at the tail with nothing left to parse; the
+ * next completion runs the queue again.
+ */
+static void
+mt76u_requeue_rx_entry(struct mt76_dev *dev, struct mt76_queue *q,
+		       struct urb *urb, int err)
+{
+	unsigned long flags;
+
+	/* -EPERM: poisoned by mt76u_stop_rx(); -ENODEV: the device is gone */
+	if (err != -EPERM && err != -ENODEV)
+		dev_err_ratelimited(dev->dev, "rx urb submit failed: %d\n",
+				    err);
+
+	urb->actual_length = 0;
+
+	spin_lock_irqsave(&q->lock, flags);
+	q->tail = (q->tail + q->ndesc - 1) % q->ndesc;
+	q->queued++;
+	spin_unlock_irqrestore(&q->lock, flags);
+}
+
 static void
 mt76u_process_rx_queue(struct mt76_dev *dev, struct mt76_queue *q)
 {
-	int qid = q - &dev->q_rx[MT_RXQ_MAIN];
+	int err, qid = q - &dev->q_rx[MT_RXQ_MAIN];
 	struct urb *urb;
 
 	while (true) {
@@ -684,7 +710,11 @@ mt76u_process_rx_queue(struct mt76_dev *dev, struct mt76_queue *q)
 			break;
 
 		mt76u_process_rx_entry(dev, q, urb);
-		mt76u_submit_rx_buf(dev, qid, urb);
+		err = mt76u_submit_rx_buf(dev, qid, urb);
+		if (err) {
+			mt76u_requeue_rx_entry(dev, q, urb, err);
+			break;
+		}
 	}
 }
 
