@@ -1473,6 +1473,43 @@ u8 mt76_connac_get_phy_mode(struct mt76_phy *phy, struct ieee80211_vif *vif,
 }
 EXPORT_SYMBOL_GPL(mt76_connac_get_phy_mode);
 
+/* HE SU PPDU pairs of 802.11-2024 Table 27-32; the 0.8 us GI with 1x or
+ * 4x LTF is optional and needs the HE PHY capability of the peer
+ */
+bool mt76_connac_he_gi_ltf_fill(u8 *gi, u8 *ltf,
+				const struct ieee80211_he_cap_elem *peer)
+{
+	if (*gi == GENMASK(7, 0))
+		*gi = *ltf == NL80211_RATE_INFO_HE_4XLTF ?
+		      NL80211_RATE_INFO_HE_GI_3_2 : NL80211_RATE_INFO_HE_GI_0_8;
+	if (*ltf == GENMASK(7, 0))
+		*ltf = *gi == NL80211_RATE_INFO_HE_GI_3_2 ?
+		       NL80211_RATE_INFO_HE_4XLTF : NL80211_RATE_INFO_HE_2XLTF;
+
+	if (peer && *gi == NL80211_RATE_INFO_HE_GI_0_8) {
+		if (*ltf == NL80211_RATE_INFO_HE_1XLTF &&
+		    !(peer->phy_cap_info[1] &
+		      IEEE80211_HE_PHY_CAP1_HE_LTF_AND_GI_FOR_HE_PPDUS_0_8US))
+			*ltf = NL80211_RATE_INFO_HE_2XLTF;
+		if (*ltf == NL80211_RATE_INFO_HE_4XLTF &&
+		    !(peer->phy_cap_info[7] &
+		      IEEE80211_HE_PHY_CAP7_HE_SU_MU_PPDU_4XLTF_AND_08_US_GI))
+			*gi = NL80211_RATE_INFO_HE_GI_3_2;
+	}
+
+	switch (*ltf) {
+	case NL80211_RATE_INFO_HE_1XLTF:
+		return *gi == NL80211_RATE_INFO_HE_GI_0_8;
+	case NL80211_RATE_INFO_HE_2XLTF:
+		return *gi != NL80211_RATE_INFO_HE_GI_3_2;
+	case NL80211_RATE_INFO_HE_4XLTF:
+		return *gi != NL80211_RATE_INFO_HE_GI_1_6;
+	default:
+		return false;
+	}
+}
+EXPORT_SYMBOL_GPL(mt76_connac_he_gi_ltf_fill);
+
 u8 mt76_connac_get_phy_mode_ext(struct mt76_phy *phy, struct ieee80211_bss_conf *conf,
 				enum nl80211_band band)
 {

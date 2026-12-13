@@ -1413,6 +1413,27 @@ static void mt7915_sta_rc_update(struct ieee80211_hw *hw,
 	ieee80211_queue_work(hw, &dev->rc_work);
 }
 
+static bool
+mt7915_bitrate_mask_he_valid(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
+			     const struct cfg80211_bitrate_mask *mask)
+{
+	int band;
+
+	for (band = 0; band < NUM_NL80211_BANDS; band++) {
+		struct ieee80211_supported_band *sband = hw->wiphy->bands[band];
+		u8 gi = mask->control[band].he_gi;
+		u8 ltf = mask->control[band].he_ltf;
+
+		if (!sband || !ieee80211_get_he_iftype_cap_vif(sband, vif))
+			continue;
+
+		if (!mt76_connac_he_gi_ltf_fill(&gi, &ltf, NULL))
+			return false;
+	}
+
+	return true;
+}
+
 static int
 mt7915_set_bitrate_mask(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 			const struct cfg80211_bitrate_mask *mask)
@@ -1421,6 +1442,9 @@ mt7915_set_bitrate_mask(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 	struct mt7915_phy *phy = mt7915_hw_phy(hw);
 	struct mt7915_dev *dev = phy->dev;
 	u32 changed = IEEE80211_RC_SUPP_RATES_CHANGED;
+
+	if (!mt7915_bitrate_mask_he_valid(hw, vif, mask))
+		return -EINVAL;
 
 	mvif->bitrate_mask = *mask;
 
