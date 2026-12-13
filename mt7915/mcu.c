@@ -1768,9 +1768,9 @@ mt7915_mcu_add_rate_ctrl_fixed(struct mt7915_dev *dev,
 	struct sta_phy phy = {};
 	u8 gi = 0, he_ltf = 0;
 	int ret, nrates = 0;
-	bool ldpc = false;
+	bool fixed_gi, ldpc = false;
 
-#define __sta_phy_bitrate_mask_check(_mcs, _ht)					\
+#define __sta_phy_bitrate_mask_check(_mcs, _ht)				\
 	do {									\
 		u8 i;								\
 		for (i = 0; i < ARRAY_SIZE(mask->control[band]._mcs); i++) {	\
@@ -1818,15 +1818,18 @@ mt7915_mcu_add_rate_ctrl_fixed(struct mt7915_dev *dev,
 
 	if (he) {
 		gi = mask->control[band].he_gi;
-		if (gi == GENMASK(7, 0))
+		fixed_gi = gi != GENMASK(7, 0);
+		if (!fixed_gi)
 			gi = NL80211_RATE_INFO_HE_GI_0_8;
 		he_ltf = mask->control[band].he_ltf;
 		if (he_ltf == GENMASK(7, 0))
 			he_ltf = NL80211_RATE_INFO_HE_2XLTF;
-	} else if (mask->control[band].gi == NL80211_TXRATE_DEFAULT_GI) {
-		gi = mt7915_mcu_sta_sgi(sta);
 	} else {
-		gi = mask->control[band].gi == NL80211_TXRATE_FORCE_SGI;
+		fixed_gi = mask->control[band].gi != NL80211_TXRATE_DEFAULT_GI;
+		if (fixed_gi)
+			gi = mask->control[band].gi == NL80211_TXRATE_FORCE_SGI;
+		else
+			gi = mt7915_mcu_sta_sgi(sta);
 	}
 	mt7915_mcu_sta_phy_fill(&phy, he, gi, he_ltf, ldpc);
 
@@ -1846,8 +1849,7 @@ mt7915_mcu_add_rate_ctrl_fixed(struct mt7915_dev *dev,
 	}
 
 	/* fixed GI */
-	if (mask->control[band].gi != NL80211_TXRATE_DEFAULT_GI ||
-	    mask->control[band].he_gi != GENMASK(7, 0)) {
+	if (fixed_gi) {
 		u32 addr;
 
 		/* firmware updates only TXCMD but doesn't take WTBL into
