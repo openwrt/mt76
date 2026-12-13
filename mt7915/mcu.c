@@ -1835,16 +1835,17 @@ mt7915_mcu_add_rate_ctrl_fixed(struct mt7915_dev *dev,
 	mt7915_mcu_sta_phy_fill(&phy, he, gi, he_ltf, ldpc);
 
 	/* fall back to auto rate control */
-	if (mask->control[band].gi == NL80211_TXRATE_DEFAULT_GI &&
-	    mask->control[band].he_gi == GENMASK(7, 0) &&
-	    mask->control[band].he_ltf == GENMASK(7, 0) &&
-	    nrates != 1)
+	if (!fixed_gi && !fixed_he_ltf && nrates != 1)
 		return 0;
 
 	/* fixed single rate */
 	if (nrates == 1) {
 		ret = mt7915_mcu_set_fixed_rate_ctrl(dev, vif, sta, wcid, &phy,
 						     RATE_PARAM_FIXED);
+		if (ret)
+			return ret;
+
+		ret = mt7915_mcu_set_spe_idx(dev, vif, sta, wcid);
 		if (ret)
 			return ret;
 	}
@@ -1877,7 +1878,7 @@ mt7915_mcu_add_rate_ctrl_fixed(struct mt7915_dev *dev,
 			return ret;
 	}
 
-	return mt7915_mcu_set_spe_idx(dev, vif, sta, wcid);
+	return 0;
 }
 
 static void
