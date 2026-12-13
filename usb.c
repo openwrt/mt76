@@ -526,48 +526,100 @@ mt76u_build_rx_skb(struct mt76_dev *dev, void *data,
 	return skb;
 }
 
+/* Get the buffers that replace the ones a frame is about to take */
 static int
-mt76u_process_rx_entry(struct mt76_dev *dev, struct urb *urb,
-		       int buf_size)
+mt76u_rx_get_bufs(struct mt76_queue *q, void **bufs, int nbufs)
+{
+	int i, offset;
+
+	for (i = 0; i < nbufs; i++) {
+		bufs[i] = mt76_get_page_pool_buf(q, &offset, q->buf_size);
+		if (!bufs[i])
+			goto error;
+	}
+
+	return 0;
+
+error:
+	while (i--)
+		mt76_put_page_pool_buf(bufs[i], false);
+
+	return -ENOMEM;
+}
+
+static void
+mt76u_rx_set_bufs(struct mt76_queue *q, struct urb *urb, void **bufs,
+		  int nbufs)
+{
+	int i;
+
+	if (!urb->num_sgs) {
+		urb->transfer_buffer = bufs[0];
+		return;
+	}
+
+	for (i = 0; i < nbufs; i++) {
+		struct page *page = virt_to_head_page(bufs[i]);
+
+		sg_set_page(&urb->sg[i], page, q->buf_size,
+			    bufs[i] - page_address(page));
+	}
+}
+
+static void
+mt76u_process_rx_entry(struct mt76_dev *dev, struct mt76_queue *q,
+		       struct urb *urb)
 {
 	u8 *data = urb->num_sgs ? sg_virt(&urb->sg[0]) : urb->transfer_buffer;
 	int data_len = urb->num_sgs ? urb->sg[0].length : urb->actual_length;
 	int len, nsgs = 1, head_room, drv_flags = dev->drv->drv_flags;
+	void *bufs[MT_RX_SG_MAX_SIZE];
+	int i, rem;
 	struct sk_buff *skb;
 
 	if (!test_bit(MT76_STATE_INITIALIZED, &dev->phy.state))
-		return 0;
+		return;
 
 	len = mt76u_get_rx_entry_len(dev, data, urb->actual_length);
 	if (len < 0)
-		return 0;
+		return;
 
 	head_room = drv_flags & MT_DRV_RX_DMA_HDR ? 0 : MT_DMA_HDR_LEN;
 	data_len = min_t(int, len, data_len - head_room);
 
 	if (len == data_len &&
 	    dev->drv->rx_check && !dev->drv->rx_check(dev, data, data_len))
-		return 0;
+		return;
 
-	skb = mt76u_build_rx_skb(dev, data, data_len, buf_size);
-	if (!skb)
-		return 0;
+	/* The skb takes the buffers that hold the frame. Get the new ones
+	 * first: with no memory, drop the frame and keep the URB's buffers.
+	 */
+	for (rem = len - data_len; rem > 0 && nsgs < urb->num_sgs; nsgs++)
+		rem -= min_t(int, rem, urb->sg[nsgs].length);
+
+	if (mt76u_rx_get_bufs(q, bufs, nsgs))
+		return;
+
+	skb = mt76u_build_rx_skb(dev, data, data_len, q->buf_size);
+	if (!skb) {
+		for (i = 0; i < nsgs; i++)
+			mt76_put_page_pool_buf(bufs[i], false);
+		return;
+	}
 
 	len -= data_len;
-	while (len > 0 && nsgs < urb->num_sgs) {
-		data_len = min_t(int, len, urb->sg[nsgs].length);
+	for (i = 1; i < nsgs; i++) {
+		data_len = min_t(int, len, urb->sg[i].length);
 		skb_add_rx_frag(skb, skb_shinfo(skb)->nr_frags,
-				sg_page(&urb->sg[nsgs]),
-				urb->sg[nsgs].offset, data_len,
-				buf_size);
+				sg_page(&urb->sg[i]), urb->sg[i].offset,
+				data_len, q->buf_size);
 		len -= data_len;
-		nsgs++;
 	}
+
+	mt76u_rx_set_bufs(q, urb, bufs, nsgs);
 
 	skb_mark_for_recycle(skb);
 	dev->drv->rx_skb(dev, MT_RXQ_MAIN, skb, NULL);
-
-	return nsgs;
 }
 
 static void mt76u_complete_rx(struct urb *urb)
@@ -625,19 +677,13 @@ mt76u_process_rx_queue(struct mt76_dev *dev, struct mt76_queue *q)
 {
 	int qid = q - &dev->q_rx[MT_RXQ_MAIN];
 	struct urb *urb;
-	int err, count;
 
 	while (true) {
 		urb = mt76u_get_next_rx_entry(q);
 		if (!urb)
 			break;
 
-		count = mt76u_process_rx_entry(dev, urb, q->buf_size);
-		if (count > 0) {
-			err = mt76u_refill_rx(dev, q, urb, count);
-			if (err < 0)
-				break;
-		}
+		mt76u_process_rx_entry(dev, q, urb);
 		mt76u_submit_rx_buf(dev, qid, urb);
 	}
 }
