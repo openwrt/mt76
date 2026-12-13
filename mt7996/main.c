@@ -198,6 +198,8 @@ mt7996_init_bitrate_mask(struct ieee80211_vif *vif, struct mt7996_vif_link *mlin
 		mlink->bitrate_mask.control[i].gi = NL80211_TXRATE_DEFAULT_GI;
 		mlink->bitrate_mask.control[i].he_gi = 0xff;
 		mlink->bitrate_mask.control[i].he_ltf = 0xff;
+		mlink->bitrate_mask.control[i].eht_gi = 0xff;
+		mlink->bitrate_mask.control[i].eht_ltf = 0xff;
 		mlink->bitrate_mask.control[i].legacy = GENMASK(31, 0);
 		memset(mlink->bitrate_mask.control[i].ht_mcs, 0xff,
 		       sizeof(mlink->bitrate_mask.control[i].ht_mcs));
@@ -3859,6 +3861,37 @@ static void mt7996_sta_rate_ctrl_update(void *data, struct ieee80211_sta *sta)
 	}
 }
 
+static bool
+mt7996_bitrate_mask_band_valid(struct ieee80211_supported_band *sband,
+			       struct ieee80211_vif *vif,
+			       const struct cfg80211_bitrate_mask *mask)
+{
+	u8 gi = mask->control[sband->band].he_gi;
+	u8 ltf = mask->control[sband->band].he_ltf;
+	int i, nrates = 0;
+
+	if (ieee80211_get_he_iftype_cap_vif(sband, vif) &&
+	    !mt7996_mcu_gi_ltf_fill(&gi, &ltf, false))
+		return false;
+
+	if (!ieee80211_get_eht_iftype_cap_vif(sband, vif))
+		return true;
+
+	gi = mask->control[sband->band].eht_gi;
+	ltf = mask->control[sband->band].eht_ltf;
+	if (gi == GENMASK(7, 0) && ltf == GENMASK(7, 0))
+		return true;
+
+	if (!mt7996_mcu_gi_ltf_fill(&gi, &ltf, true))
+		return false;
+
+	/* only the single rate command carries the EHT GI and LTF */
+	for (i = 0; i < ARRAY_SIZE(mask->control[sband->band].eht_mcs); i++)
+		nrates += hweight16(mask->control[sband->band].eht_mcs[i]);
+
+	return nrates == 1;
+}
+
 static int
 mt7996_set_bitrate_mask(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 			const struct cfg80211_bitrate_mask *mask)
@@ -3870,6 +3903,14 @@ mt7996_set_bitrate_mask(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 		.mvif = mvif,
 	};
 	unsigned int link_id;
+	int band;
+
+	for (band = 0; band < NUM_NL80211_BANDS; band++) {
+		struct ieee80211_supported_band *sband = hw->wiphy->bands[band];
+
+		if (sband && !mt7996_bitrate_mask_band_valid(sband, vif, mask))
+			return -EINVAL;
+	}
 
 	mutex_lock(&dev->mt76.mutex);
 

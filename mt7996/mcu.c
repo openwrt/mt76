@@ -4050,6 +4050,29 @@ mt7996_mcu_sta_sgi(struct ieee80211_link_sta *link_sta)
 	}
 }
 
+/* HE SU and EHT MU PPDU pairs of 802.11-2024 Table 27-32 and 802.11be-2024
+ * Table 36-44; the EHT GI and LTF values equal the HE ones up to 4x LTF
+ */
+bool mt7996_mcu_gi_ltf_fill(u8 *gi, u8 *ltf, bool eht)
+{
+	if (*gi == GENMASK(7, 0))
+		*gi = NL80211_RATE_INFO_HE_GI_0_8;
+	if (*ltf == GENMASK(7, 0))
+		*ltf = *gi == NL80211_RATE_INFO_HE_GI_3_2 ?
+		       NL80211_RATE_INFO_HE_4XLTF : NL80211_RATE_INFO_HE_2XLTF;
+
+	switch (*ltf) {
+	case NL80211_RATE_INFO_HE_1XLTF:
+		return !eht && *gi == NL80211_RATE_INFO_HE_GI_0_8;
+	case NL80211_RATE_INFO_HE_2XLTF:
+		return *gi != NL80211_RATE_INFO_HE_GI_3_2;
+	case NL80211_RATE_INFO_HE_4XLTF:
+		return *gi != NL80211_RATE_INFO_HE_GI_1_6;
+	default:
+		return false;
+	}
+}
+
 static int
 mt7996_mcu_add_rate_ctrl_fixed(struct mt7996_dev *dev, struct mt7996_sta *msta,
 			       struct ieee80211_vif *vif, u8 link_id)
@@ -4153,12 +4176,9 @@ mt7996_mcu_add_rate_ctrl_fixed(struct mt7996_dev *dev, struct mt7996_sta *msta,
 	if (has_he) {
 		gi = eht ? mask.control[band].eht_gi : mask.control[band].he_gi;
 		ltf = eht ? mask.control[band].eht_ltf : mask.control[band].he_ltf;
-		fixed_gi = gi != GENMASK(7, 0);
-		fixed_ltf = ltf != GENMASK(7, 0);
-		if (!fixed_gi)
-			gi = NL80211_RATE_INFO_HE_GI_0_8;
-		if (!fixed_ltf)
-			ltf = NL80211_RATE_INFO_HE_2XLTF;
+		fixed_gi = gi != GENMASK(7, 0) || ltf != GENMASK(7, 0);
+		fixed_ltf = fixed_gi;
+		mt7996_mcu_gi_ltf_fill(&gi, &ltf, eht);
 		rate.gi = cpu_to_le16(gi);
 		rate.ltf = cpu_to_le16(ltf);
 	} else if (link_sta->ht_cap.ht_supported) {
