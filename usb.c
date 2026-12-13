@@ -477,7 +477,7 @@ mt76u_get_rx_entry_len(struct mt76_dev *dev, u8 *data,
 
 	dma_len = get_unaligned_le16(data);
 	if (dev->drv->drv_flags & MT_DRV_RX_DMA_HDR)
-		return dma_len;
+		return min_t(u32, dma_len, data_len);
 
 	min_len = MT_DMA_HDR_LEN + MT_RX_RXWI_LEN + MT_FCE_INFO_LEN;
 	if (data_len < min_len || !dma_len ||
