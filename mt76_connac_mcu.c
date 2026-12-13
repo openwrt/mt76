@@ -1473,12 +1473,16 @@ u8 mt76_connac_get_phy_mode(struct mt76_phy *phy, struct ieee80211_vif *vif,
 }
 EXPORT_SYMBOL_GPL(mt76_connac_get_phy_mode);
 
-/* HE SU PPDU pairs of 802.11-2024 Table 27-32; the 0.8 us GI with 1x or
- * 4x LTF is optional and needs the HE PHY capability of the peer
+/* HE SU and EHT MU PPDU pairs of 802.11-2024 Table 27-32 and 802.11be-2024
+ * Table 36-44 (the EHT values equal the HE ones up to 4x LTF); the 0.8 us GI
+ * with 1x or 4x LTF is optional and needs the capability of the peer
  */
-bool mt76_connac_he_gi_ltf_fill(u8 *gi, u8 *ltf,
-				const struct ieee80211_he_cap_elem *peer)
+bool mt76_connac_gi_ltf_fill(u8 *gi, u8 *ltf, bool eht,
+			     const struct ieee80211_link_sta *peer)
 {
+	const u8 *eht_phy, *he_phy;
+	bool sup_4xltf;
+
 	if (*gi == GENMASK(7, 0))
 		*gi = *ltf == NL80211_RATE_INFO_HE_4XLTF ?
 		      NL80211_RATE_INFO_HE_GI_3_2 : NL80211_RATE_INFO_HE_GI_0_8;
@@ -1487,19 +1491,26 @@ bool mt76_connac_he_gi_ltf_fill(u8 *gi, u8 *ltf,
 		       NL80211_RATE_INFO_HE_4XLTF : NL80211_RATE_INFO_HE_2XLTF;
 
 	if (peer && *gi == NL80211_RATE_INFO_HE_GI_0_8) {
+		eht_phy = peer->eht_cap.eht_cap_elem.phy_cap_info;
+		he_phy = peer->he_cap.he_cap_elem.phy_cap_info;
+		if (eht)
+			sup_4xltf = eht_phy[4] &
+				    IEEE80211_EHT_PHY_CAP4_EHT_MU_PPDU_4_EHT_LTF_08_GI;
+		else
+			sup_4xltf = he_phy[7] &
+				    IEEE80211_HE_PHY_CAP7_HE_SU_MU_PPDU_4XLTF_AND_08_US_GI;
+
 		if (*ltf == NL80211_RATE_INFO_HE_1XLTF &&
-		    !(peer->phy_cap_info[1] &
+		    !(he_phy[1] &
 		      IEEE80211_HE_PHY_CAP1_HE_LTF_AND_GI_FOR_HE_PPDUS_0_8US))
 			*ltf = NL80211_RATE_INFO_HE_2XLTF;
-		if (*ltf == NL80211_RATE_INFO_HE_4XLTF &&
-		    !(peer->phy_cap_info[7] &
-		      IEEE80211_HE_PHY_CAP7_HE_SU_MU_PPDU_4XLTF_AND_08_US_GI))
+		if (*ltf == NL80211_RATE_INFO_HE_4XLTF && !sup_4xltf)
 			*gi = NL80211_RATE_INFO_HE_GI_3_2;
 	}
 
 	switch (*ltf) {
 	case NL80211_RATE_INFO_HE_1XLTF:
-		return *gi == NL80211_RATE_INFO_HE_GI_0_8;
+		return !eht && *gi == NL80211_RATE_INFO_HE_GI_0_8;
 	case NL80211_RATE_INFO_HE_2XLTF:
 		return *gi != NL80211_RATE_INFO_HE_GI_3_2;
 	case NL80211_RATE_INFO_HE_4XLTF:
@@ -1508,7 +1519,7 @@ bool mt76_connac_he_gi_ltf_fill(u8 *gi, u8 *ltf,
 		return false;
 	}
 }
-EXPORT_SYMBOL_GPL(mt76_connac_he_gi_ltf_fill);
+EXPORT_SYMBOL_GPL(mt76_connac_gi_ltf_fill);
 
 u8 mt76_connac_get_phy_mode_ext(struct mt76_phy *phy, struct ieee80211_bss_conf *conf,
 				enum nl80211_band band)

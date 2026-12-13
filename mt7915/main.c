@@ -1427,7 +1427,7 @@ mt7915_bitrate_mask_he_valid(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 		if (!sband || !ieee80211_get_he_iftype_cap_vif(sband, vif))
 			continue;
 
-		if (!mt76_connac_he_gi_ltf_fill(&gi, &ltf, NULL))
+		if (!mt76_connac_gi_ltf_fill(&gi, &ltf, false, NULL))
 			return false;
 	}
 

@@ -3871,7 +3871,7 @@ mt7996_bitrate_mask_band_valid(struct ieee80211_supported_band *sband,
 	int i, nrates = 0;
 
 	if (ieee80211_get_he_iftype_cap_vif(sband, vif) &&
-	    !mt7996_mcu_gi_ltf_fill(&gi, &ltf, false))
+	    !mt76_connac_gi_ltf_fill(&gi, &ltf, false, NULL))
 		return false;
 
 	if (!ieee80211_get_eht_iftype_cap_vif(sband, vif))
@@ -3882,7 +3882,7 @@ mt7996_bitrate_mask_band_valid(struct ieee80211_supported_band *sband,
 	if (gi == GENMASK(7, 0) && ltf == GENMASK(7, 0))
 		return true;
 
-	if (!mt7996_mcu_gi_ltf_fill(&gi, &ltf, true))
+	if (!mt76_connac_gi_ltf_fill(&gi, &ltf, true, NULL))
 		return false;
 
 	/* only the single rate command carries the EHT GI and LTF */

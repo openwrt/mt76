@@ -1826,8 +1826,7 @@ mt7915_mcu_add_rate_ctrl_fixed(struct mt7915_dev *dev,
 		he_ltf = mask->control[band].he_ltf;
 		fixed_gi = gi != GENMASK(7, 0) || he_ltf != GENMASK(7, 0);
 		fixed_he_ltf = fixed_gi;
-		mt76_connac_he_gi_ltf_fill(&gi, &he_ltf,
-					   &sta->deflink.he_cap.he_cap_elem);
+		mt76_connac_gi_ltf_fill(&gi, &he_ltf, false, &sta->deflink);
 	} else if (phy.type >= MT_PHY_TYPE_HT) {
 		fixed_gi = mask->control[band].gi != NL80211_TXRATE_DEFAULT_GI;
 		if (fixed_gi)

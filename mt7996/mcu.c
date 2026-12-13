@@ -4050,62 +4050,6 @@ mt7996_mcu_sta_sgi(struct ieee80211_link_sta *link_sta)
 	}
 }
 
-/* HE SU and EHT MU PPDU pairs of 802.11-2024 Table 27-32 and 802.11be-2024
- * Table 36-44; the EHT GI and LTF values equal the HE ones up to 4x LTF
- */
-bool mt7996_mcu_gi_ltf_fill(u8 *gi, u8 *ltf, bool eht)
-{
-	if (*gi == GENMASK(7, 0))
-		*gi = *ltf == NL80211_RATE_INFO_HE_4XLTF ?
-		      NL80211_RATE_INFO_HE_GI_3_2 : NL80211_RATE_INFO_HE_GI_0_8;
-	if (*ltf == GENMASK(7, 0))
-		*ltf = *gi == NL80211_RATE_INFO_HE_GI_3_2 ?
-		       NL80211_RATE_INFO_HE_4XLTF : NL80211_RATE_INFO_HE_2XLTF;
-
-	switch (*ltf) {
-	case NL80211_RATE_INFO_HE_1XLTF:
-		return !eht && *gi == NL80211_RATE_INFO_HE_GI_0_8;
-	case NL80211_RATE_INFO_HE_2XLTF:
-		return *gi != NL80211_RATE_INFO_HE_GI_3_2;
-	case NL80211_RATE_INFO_HE_4XLTF:
-		return *gi != NL80211_RATE_INFO_HE_GI_1_6;
-	default:
-		return false;
-	}
-}
-
-/* an optional pair the station does not support becomes the nearest
- * mandatory one
- */
-static void
-mt7996_mcu_sta_gi_ltf_fallback(struct ieee80211_link_sta *link_sta, bool eht,
-			       u8 *gi, u8 *ltf)
-{
-	const u8 *eht_phy = link_sta->eht_cap.eht_cap_elem.phy_cap_info;
-	const u8 *he_phy = link_sta->he_cap.he_cap_elem.phy_cap_info;
-	bool supported;
-
-	if (*gi != NL80211_RATE_INFO_HE_GI_0_8)
-		return;
-
-	switch (*ltf) {
-	case NL80211_RATE_INFO_HE_1XLTF:
-		if (!(he_phy[1] & IEEE80211_HE_PHY_CAP1_HE_LTF_AND_GI_FOR_HE_PPDUS_0_8US))
-			*ltf = NL80211_RATE_INFO_HE_2XLTF;
-		break;
-	case NL80211_RATE_INFO_HE_4XLTF:
-		if (eht)
-			supported = eht_phy[4] &
-				    IEEE80211_EHT_PHY_CAP4_EHT_MU_PPDU_4_EHT_LTF_08_GI;
-		else
-			supported = he_phy[7] &
-				    IEEE80211_HE_PHY_CAP7_HE_SU_MU_PPDU_4XLTF_AND_08_US_GI;
-		if (!supported)
-			*gi = NL80211_RATE_INFO_HE_GI_3_2;
-		break;
-	}
-}
-
 static int
 mt7996_mcu_add_rate_ctrl_fixed(struct mt7996_dev *dev, struct mt7996_sta *msta,
 			       struct ieee80211_vif *vif, u8 link_id)
@@ -4211,8 +4155,7 @@ mt7996_mcu_add_rate_ctrl_fixed(struct mt7996_dev *dev, struct mt7996_sta *msta,
 		ltf = eht ? mask.control[band].eht_ltf : mask.control[band].he_ltf;
 		fixed_gi = gi != GENMASK(7, 0) || ltf != GENMASK(7, 0);
 		fixed_ltf = fixed_gi;
-		mt7996_mcu_gi_ltf_fill(&gi, &ltf, eht);
-		mt7996_mcu_sta_gi_ltf_fallback(link_sta, eht, &gi, &ltf);
+		mt76_connac_gi_ltf_fill(&gi, &ltf, eht, link_sta);
 		rate.gi = cpu_to_le16(gi);
 		rate.ltf = cpu_to_le16(ltf);
 	} else if (link_sta->ht_cap.ht_supported) {

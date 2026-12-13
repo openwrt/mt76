@@ -2269,8 +2269,8 @@ u8 mt76_connac_get_phy_mode(struct mt76_phy *phy, struct ieee80211_vif *vif,
 			    struct ieee80211_link_sta *sta);
 u8 mt76_connac_get_phy_mode_ext(struct mt76_phy *phy, struct ieee80211_bss_conf *conf,
 				enum nl80211_band band);
-bool mt76_connac_he_gi_ltf_fill(u8 *gi, u8 *ltf,
-				const struct ieee80211_he_cap_elem *peer);
+bool mt76_connac_gi_ltf_fill(u8 *gi, u8 *ltf, bool eht,
+			     const struct ieee80211_link_sta *peer);
 
 int mt76_connac_mcu_add_key(struct mt76_dev *dev, struct ieee80211_vif *vif,
 			    struct mt76_connac_sta_key_conf *sta_key_conf,
