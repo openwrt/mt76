@@ -1421,11 +1421,6 @@ static int mt7915_sta_wds_entry_add(struct ieee80211_hw *hw,
 	return mt7915_mcu_set_wtbl_pn(dev, wcid, pn + MT7915_WDS_PN_MARGIN);
 }
 
-/* A WED with more than 256 WLAN entries finds the station of a frame by its
- * DA, which is not the station of a 4-address frame. WED and the firmware map
- * the WDS range of WLAN indexes instead, so a station that turns to 4-address
- * moves its entry there.
- */
 static void mt7915_sta_wed_set_4addr(struct ieee80211_hw *hw,
 				     struct ieee80211_vif *vif,
 				     struct ieee80211_sta *sta)
@@ -1446,9 +1441,6 @@ static void mt7915_sta_wed_set_4addr(struct ieee80211_hw *hw,
 	if (idx < 0)
 		return;
 
-	/* the new entry gets the state, the keys and the rate control of the
-	 * old one before the TX moves to it
-	 */
 	mt76_wcid_tx_hold_set(&dev->mt76, &msta->wcid, true);
 	wcid = msta->wcid;
 	wcid.idx = idx;
@@ -1481,7 +1473,6 @@ static void mt7915_sta_wed_set_4addr(struct ieee80211_hw *hw,
 	wcid.idx = prev_idx;
 	__mt7915_mcu_add_sta(dev, vif, sta, &wcid, CONN_STATE_DISCONNECT, false);
 
-	/* the block ack sessions of the old entry stay behind */
 	for (i = 0; i < IEEE80211_NUM_TIDS; i++) {
 		if (rcu_access_pointer(msta->wcid.aggr[i]))
 			rx_ba |= BIT(i);
@@ -1974,9 +1965,6 @@ mt7915_net_fill_forward_path(struct ieee80211_hw *hw,
 	if (!mtk_wed_device_active(wed))
 		return -ENODEV;
 
-	/* WED gets the WLAN index on MT7915 and for a 4-address station of a
-	 * later chip, which then takes it from the WDS range
-	 */
 	if (is_mt7915(&dev->mt76)) {
 		if (msta->wcid.idx > 0xff)
 			return -EIO;
