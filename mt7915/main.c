@@ -963,6 +963,9 @@ void mt7915_mac_sta_remove(struct mt76_dev *mdev, struct ieee80211_vif *vif,
 	if (!list_empty(&msta->rc_list))
 		list_del_init(&msta->rc_list);
 	spin_unlock_bh(&mdev->sta_poll_lock);
+
+	/* Wait for a poller that moved the station to its private list. */
+	synchronize_rcu();
 }
 
 static void mt7915_tx(struct ieee80211_hw *hw,
