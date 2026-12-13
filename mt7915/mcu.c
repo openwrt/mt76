@@ -1586,7 +1586,12 @@ void mt7915_mcu_sta_phy_fill(struct sta_phy *phy, bool he, u8 gi, u8 he_ltf,
 
 	phy->ldpc = ldpc * GENMASK(2, 0);
 	for (i = 0; i <= phy->bw; i++) {
-		phy->sgi |= gi << (i << he);
+		/* HT/VHT: a fixed rate reads one bit per width, rate
+		 * adaptation under a fixed GI two bits per width
+		 */
+		if (!he)
+			phy->sgi |= gi << i;
+		phy->sgi |= gi << (i << 1);
 		phy->he_ltf |= he_ltf << (i << he);
 	}
 }
@@ -1862,7 +1867,8 @@ mt7915_mcu_add_rate_ctrl_fixed(struct mt7915_dev *dev,
 		if (he)
 			mt76_rmw_field(dev, addr, GENMASK(31, 24), phy.sgi);
 		else
-			mt76_rmw_field(dev, addr, GENMASK(15, 12), phy.sgi);
+			mt76_rmw_field(dev, addr, GENMASK(15, 12),
+				       gi * GENMASK(phy.bw, 0));
 
 		ret = mt7915_mcu_set_fixed_rate_ctrl(dev, vif, sta, wcid, &phy,
 						     RATE_PARAM_FIXED_GI);
