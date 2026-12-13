@@ -333,6 +333,18 @@ mt76u_set_endpoints(struct usb_interface *intf,
 	return 0;
 }
 
+/* The USB core maps the buffers for the host controller: no zone limit */
+static void *mt76u_rx_get_buf(struct mt76_queue *q, u32 *offset)
+{
+	struct page *page;
+
+	page = page_pool_dev_alloc_frag(q->page_pool, offset, q->buf_size);
+	if (!page)
+		return NULL;
+
+	return page_address(page) + *offset;
+}
+
 static int
 mt76u_fill_rx_sg(struct mt76_dev *dev, struct mt76_queue *q, struct urb *urb,
 		 int nsgs)
@@ -341,9 +353,9 @@ mt76u_fill_rx_sg(struct mt76_dev *dev, struct mt76_queue *q, struct urb *urb,
 
 	for (i = 0; i < nsgs; i++) {
 		void *data;
-		int offset;
+		u32 offset;
 
-		data = mt76_get_page_pool_buf(q, &offset, q->buf_size);
+		data = mt76u_rx_get_buf(q, &offset);
 		if (!data)
 			break;
 
@@ -372,13 +384,13 @@ mt76u_refill_rx(struct mt76_dev *dev, struct mt76_queue *q,
 		struct urb *urb, int nsgs)
 {
 	enum mt76_rxq_id qid = q - &dev->q_rx[MT_RXQ_MAIN];
-	int offset;
+	u32 offset;
 
 	if (qid == MT_RXQ_MAIN && dev->usb.sg_en)
 		return mt76u_fill_rx_sg(dev, q, urb, nsgs);
 
 	urb->transfer_buffer_length = q->buf_size;
-	urb->transfer_buffer = mt76_get_page_pool_buf(q, &offset, q->buf_size);
+	urb->transfer_buffer = mt76u_rx_get_buf(q, &offset);
 
 	return urb->transfer_buffer ? 0 : -ENOMEM;
 }
@@ -530,10 +542,11 @@ mt76u_build_rx_skb(struct mt76_dev *dev, void *data,
 static int
 mt76u_rx_get_bufs(struct mt76_queue *q, void **bufs, int nbufs)
 {
-	int i, offset;
+	u32 offset;
+	int i;
 
 	for (i = 0; i < nbufs; i++) {
-		bufs[i] = mt76_get_page_pool_buf(q, &offset, q->buf_size);
+		bufs[i] = mt76u_rx_get_buf(q, &offset);
 		if (!bufs[i])
 			goto error;
 	}
