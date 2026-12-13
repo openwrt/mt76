@@ -598,8 +598,7 @@ mt7915_mac_init_band(struct mt7915_dev *dev, u8 band)
 		mt76_set(dev, MT_AGG_ACR4(band), MT_AGG_ACR_PPDU_TXS2H);
 }
 
-static void
-mt7915_init_led_mux(struct mt7915_dev *dev)
+void mt7915_init_led_mux(struct mt7915_dev *dev)
 {
 	if (!IS_ENABLED(CONFIG_MT76_LEDS))
 		return;
@@ -715,8 +714,6 @@ void mt7915_mac_init(struct mt7915_dev *dev)
 	for (i = 0; i < 2; i++)
 		mt7915_mac_init_band(dev, i);
 
-	mt7915_init_led_mux(dev);
-
 	if (!is_mt7915(&dev->mt76))
 		mt7915_vow_init(dev);
 }
@@ -807,16 +804,6 @@ mt7915_register_ext_phy(struct mt7915_dev *dev, struct mt7915_phy *phy)
 unreg:
 	mt76_unregister_phy(mphy);
 	return ret;
-}
-
-static void mt7915_init_work(struct work_struct *work)
-{
-	struct mt7915_dev *dev = container_of(work, struct mt7915_dev,
-				 init_work);
-
-	mt7915_mcu_set_eeprom(dev);
-	mt7915_mac_init(dev);
-	mt7915_txbf_init(dev);
 }
 
 void mt7915_wfsys_reset(struct mt7915_dev *dev)
@@ -921,8 +908,6 @@ mt7915_init_hardware(struct mt7915_dev *dev, struct mt7915_phy *phy2)
 
 	mt76_wr(dev, MT_INT_MASK_CSR, 0);
 	mt76_wr(dev, MT_INT_SOURCE_CSR, ~0);
-
-	INIT_WORK(&dev->init_work, mt7915_init_work);
 
 	ret = mt7915_dma_init(dev, phy2);
 	if (ret)
@@ -1343,6 +1328,10 @@ int mt7915_register_device(struct mt7915_dev *dev)
 	if (ret)
 		goto free_phy2;
 
+	mt7915_mcu_set_eeprom(dev);
+	mt7915_mac_init(dev);
+	mt7915_txbf_init(dev);
+
 	mt7915_init_wiphy(&dev->phy);
 
 #ifdef CONFIG_NL80211_TESTMODE
@@ -1354,6 +1343,8 @@ int mt7915_register_device(struct mt7915_dev *dev)
 	if (ret)
 		goto stop_hw;
 
+	mt7915_init_led_mux(dev);
+
 	ret = mt7915_thermal_init(&dev->phy);
 	if (ret)
 		goto unreg_dev;
@@ -1363,8 +1354,6 @@ int mt7915_register_device(struct mt7915_dev *dev)
 		if (ret)
 			goto unreg_thermal;
 	}
-
-	ieee80211_queue_work(mt76_hw(dev), &dev->init_work);
 
 	mt7915_set_hw_init_done(dev, true);
 
@@ -1380,7 +1369,6 @@ int mt7915_register_device(struct mt7915_dev *dev)
 
 unreg_ext_phy:
 	mt7915_set_hw_init_done(dev, false);
-	cancel_work_sync(&dev->init_work);
 	cancel_work_sync(&dev->dump_work);
 	cancel_work_sync(&dev->reset_work);
 	if (phy2) {

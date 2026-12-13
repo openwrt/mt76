@@ -101,8 +101,6 @@ static int mt7915_start(struct ieee80211_hw *hw)
 	struct mt7915_dev *dev = mt7915_hw_dev(hw);
 	int ret;
 
-	flush_work(&dev->init_work);
-
 	mutex_lock(&dev->mt76.mutex);
 	ret = mt7915_run(hw);
 	mutex_unlock(&dev->mt76.mutex);

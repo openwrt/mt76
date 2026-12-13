@@ -287,7 +287,6 @@ struct mt7915_dev {
 	u16 chainshift;
 	u32 hif_idx;
 
-	struct work_struct init_work;
 	struct work_struct rc_work;
 	struct work_struct dump_work;
 	struct work_struct reset_work;
@@ -644,6 +643,7 @@ void mt7915_memcpy_fromio(struct mt7915_dev *dev, void *buf, u32 offset,
 			  size_t len);
 
 void mt7915_mac_init(struct mt7915_dev *dev);
+void mt7915_init_led_mux(struct mt7915_dev *dev);
 u32 mt7915_mac_wtbl_lmac_addr(struct mt7915_dev *dev, u16 wcid, u8 dw);
 bool mt7915_mac_wtbl_update(struct mt7915_dev *dev, int idx, u32 mask);
 void mt7915_mac_reset_counters(struct mt7915_phy *phy);
