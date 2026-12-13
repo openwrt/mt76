@@ -698,6 +698,7 @@ struct mt76_usb {
 
 	struct mt76_worker status_worker;
 	struct mt76_worker rx_worker;
+	struct timer_list rx_retry;
 
 	struct work_struct stat_work;
 

@@ -675,9 +675,19 @@ mt76u_submit_rx_buf(struct mt76_dev *dev, enum mt76_rxq_id qid,
 	return usb_submit_urb(urb, GFP_ATOMIC);
 }
 
+static void mt76u_rx_retry(struct timer_list *t)
+{
+	struct mt76_usb *usb = timer_container_of(usb, t, rx_retry);
+	struct mt76_dev *dev = container_of(usb, struct mt76_dev, usb);
+
+	napi_schedule(&dev->napi[MT_RXQ_MAIN]);
+	mt76_worker_schedule(&usb->rx_worker);
+}
+
 /* q->head waits for a URB that was not submitted, so it has to go out before
  * the ones behind it. Put it back at the tail with nothing left to parse; the
- * next completion runs the queue again.
+ * next completion runs the queue again, or the timer when the error is one
+ * that can go away.
  */
 static void
 mt76u_requeue_rx_entry(struct mt76_dev *dev, struct mt76_queue *q,
@@ -696,6 +706,9 @@ mt76u_requeue_rx_entry(struct mt76_dev *dev, struct mt76_queue *q,
 	q->tail = (q->tail + q->ndesc - 1) % q->ndesc;
 	q->queued++;
 	spin_unlock_irqrestore(&q->lock, flags);
+
+	if (err == -ENOMEM || err == -EAGAIN)
+		mod_timer(&dev->usb.rx_retry, jiffies + 1);
 }
 
 static void
@@ -848,9 +861,12 @@ void mt76u_stop_rx(struct mt76_dev *dev)
 	}
 
 	/* The MAIN queue napi stays enabled for the device lifetime. The URBs
-	 * are now poisoned, so mt76u_complete_rx() can no longer reschedule it;
-	 * just drain any in-flight poll before the caller frees or resets.
+	 * are now poisoned, so mt76u_complete_rx() can no longer reschedule it,
+	 * and after the shutdown the retry timer cannot either, nor can a poll
+	 * arm the timer again; just drain any in-flight poll before the caller
+	 * frees or resets.
 	 */
+	timer_shutdown_sync(&dev->usb.rx_retry);
 	if (dev->napi_dev)
 		napi_synchronize(&dev->napi[MT_RXQ_MAIN]);
 }
@@ -859,6 +875,9 @@ EXPORT_SYMBOL_GPL(mt76u_stop_rx);
 int mt76u_resume_rx(struct mt76_dev *dev)
 {
 	int i;
+
+	/* mt76u_stop_rx() shut the timer down */
+	timer_setup(&dev->usb.rx_retry, mt76u_rx_retry, 0);
 
 	mt76_for_each_q_rx(dev, i) {
 		struct mt76_queue *q = &dev->q_rx[i];
@@ -1236,6 +1255,7 @@ int __mt76u_init(struct mt76_dev *dev, struct usb_interface *intf,
 	int err;
 
 	INIT_WORK(&usb->stat_work, mt76u_tx_status_data);
+	timer_setup(&usb->rx_retry, mt76u_rx_retry, 0);
 
 	usb->data_len = usb_maxpacket(udev, usb_sndctrlpipe(udev, 0));
 	if (usb->data_len < 32)
