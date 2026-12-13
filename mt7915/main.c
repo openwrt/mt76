@@ -1530,12 +1530,15 @@ static void mt7915_sta_set_airtime_weight(struct ieee80211_hw *hw,
 	struct mt7915_dev *dev = mt7915_hw_dev(hw);
 	struct mt7915_sta *msta = (struct mt7915_sta *)sta->drv_priv;
 
-	msta->airtime_weight = weight;
-	if (is_mt7915(&dev->mt76))
-		return;
+	mutex_lock(&dev->mt76.mutex);
 
+	msta->airtime_weight = weight;
 	/* mt7915_mac_sta_add() creates the firmware entry of the station */
-	mt7915_mcu_set_vow_drr_ctrl(dev, msta, VOW_DRR_CTRL_STA_ALL, weight);
+	if (!is_mt7915(&dev->mt76))
+		mt7915_mcu_set_vow_drr_ctrl(dev, msta, VOW_DRR_CTRL_STA_ALL,
+					    weight);
+
+	mutex_unlock(&dev->mt76.mutex);
 }
 
 static int mt7915_sta_set_txpwr(struct ieee80211_hw *hw,
