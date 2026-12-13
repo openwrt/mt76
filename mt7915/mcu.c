@@ -1768,7 +1768,7 @@ mt7915_mcu_add_rate_ctrl_fixed(struct mt7915_dev *dev,
 	struct sta_phy phy = {};
 	u8 gi = 0, he_ltf = 0;
 	int ret, nrates = 0;
-	bool fixed_gi, fixed_he_ltf = false, ldpc = false;
+	bool fixed_gi = false, fixed_he_ltf = false, ldpc = false;
 
 #define __sta_phy_bitrate_mask_check(_mcs, _ht)				\
 	do {									\
@@ -1825,7 +1825,7 @@ mt7915_mcu_add_rate_ctrl_fixed(struct mt7915_dev *dev,
 		fixed_he_ltf = he_ltf != GENMASK(7, 0);
 		if (!fixed_he_ltf)
 			he_ltf = NL80211_RATE_INFO_HE_2XLTF;
-	} else {
+	} else if (phy.type >= MT_PHY_TYPE_HT) {
 		fixed_gi = mask->control[band].gi != NL80211_TXRATE_DEFAULT_GI;
 		if (fixed_gi)
 			gi = mask->control[band].gi == NL80211_TXRATE_FORCE_SGI;
