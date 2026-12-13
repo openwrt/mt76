@@ -2863,7 +2863,7 @@ static int mt7996_sta_set_scs(struct ieee80211_hw *hw,
 			      struct ieee80211_vif *vif,
 			      struct ieee80211_sta *sta,
 			      struct cfg80211_scs_desc * const *desc,
-			      struct cfg80211_scs_result *res, u8 n_desc)
+			      u16 *status, u8 n_desc)
 {
 	struct mt7996_dev *dev = mt7996_hw_dev(hw);
 	u8 i;
@@ -2878,7 +2878,7 @@ static int mt7996_sta_set_scs(struct ieee80211_hw *hw,
 		/* The firmware only supports uplink streams */
 		if (!del && ieee80211_qos_char_direction(d->qos_char) !=
 			    IEEE80211_QOS_CHAR_DIR_UPLINK) {
-			res[i].status = WLAN_STATUS_REQUEST_DECLINED;
+			status[i] = WLAN_STATUS_REQUEST_DECLINED;
 			continue;
 		}
 
@@ -2886,7 +2886,7 @@ static int mt7996_sta_set_scs(struct ieee80211_hw *hw,
 			continue;
 
 		mt7996_sta_scs_program(dev, vif, sta, d, true);
-		res[i].status = WLAN_STATUS_REQUEST_DECLINED;
+		status[i] = WLAN_STATUS_REQUEST_DECLINED;
 	}
 
 	mutex_unlock(&dev->mt76.mutex);
@@ -3282,9 +3282,10 @@ struct mt7996_flow_match {
  * so the comparison skips the fields that the entry does not carry.
  */
 static bool
-mt7996_flow_match(const struct cfg80211_flow_info *info, bool rx, void *arg)
+mt7996_flow_match(const struct cfg80211_flow_info *info, bool rx,
+		  const void *arg)
 {
-	struct mt7996_flow_match *m = arg;
+	const struct mt7996_flow_match *m = arg;
 	struct cfg80211_flow_info ref = {
 		.key = *m->key,
 		.present = m->fields,
@@ -3309,11 +3310,11 @@ mt7996_flow_match(const struct cfg80211_flow_info *info, bool rx, void *arg)
 static void
 mt7996_flow_offload_flush(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 			  struct ieee80211_sta *sta,
-			  const struct cfg80211_flow_key *key, u32 fields)
+			  const struct ieee80211_flow_match *match)
 {
 	struct mt7996_flow_match m = {
-		.key = key,
-		.fields = fields,
+		.key = match ? match->key : NULL,
+		.fields = match ? match->fields : 0,
 	};
 	struct mt7996_dev *dev = mt7996_hw_dev(hw);
 	struct mtk_wed_device *rx_wed = &dev->mt76.mmio.wed;
@@ -3324,45 +3325,50 @@ mt7996_flow_offload_flush(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 	if (!wed)
 		return;
 
-	mtk_wed_device_flow_flush(wed, wcid_idx, key ? mt7996_flow_match : NULL,
-				  &m);
+	mtk_wed_device_flow_flush(wed, wcid_idx,
+				  match ? mt7996_flow_match : NULL, &m);
 
 	/* uplink entries belong to the RX WED */
 	if (wed != rx_wed && mtk_wed_device_active(rx_wed))
 		mtk_wed_device_flow_flush(rx_wed, wcid_idx,
-					  key ? mt7996_flow_match : NULL, &m);
+					  match ? mt7996_flow_match : NULL, &m);
 }
 
 static int
-mt7996_flow_offload_idle(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
-			 struct ieee80211_sta *sta,
-			 const struct cfg80211_flow_key *key, u32 fields)
+mt7996_flow_offload_stats(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
+			  struct ieee80211_sta *sta,
+			  const struct ieee80211_flow_match *match,
+			  struct ieee80211_flow_stats *stats)
 {
 	struct mt7996_flow_match m = {
-		.key = key,
-		.fields = fields,
+		.key = match->key,
+		.fields = match->fields,
 	};
 	struct mt7996_dev *dev = mt7996_hw_dev(hw);
 	struct mtk_wed_device *rx_wed = &dev->mt76.mmio.wed;
 	struct mtk_wed_device *wed;
-	int idle, rx_idle;
+	unsigned long lastused;
 	u16 wcid_idx;
+	int ret;
 
 	wed = mt7996_sta_flow_wed(dev, sta, &wcid_idx);
 	if (!wed)
 		return -ENOENT;
 
-	idle = mtk_wed_device_flow_idle(wed, wcid_idx, mt7996_flow_match, &m);
+	ret = mtk_wed_device_flow_stats(wed, wcid_idx, mt7996_flow_match, &m,
+					&stats->lastused);
 	if (wed == rx_wed || !mtk_wed_device_active(rx_wed))
-		return idle;
+		return ret;
 
 	/* uplink entries belong to the RX WED */
-	rx_idle = mtk_wed_device_flow_idle(rx_wed, wcid_idx, mt7996_flow_match,
-					   &m);
-	if (idle < 0 || (rx_idle >= 0 && rx_idle < idle))
-		return rx_idle;
+	if (mtk_wed_device_flow_stats(rx_wed, wcid_idx, mt7996_flow_match, &m,
+				      &lastused))
+		return ret;
 
-	return idle;
+	if (ret || time_after(lastused, stats->lastused))
+		stats->lastused = lastused;
+
+	return 0;
 }
 
 static int
@@ -3602,7 +3608,7 @@ const struct ieee80211_ops mt7996_ops = {
 	.set_radar_background = mt7996_set_radar_background,
 	.net_fill_forward_path = mt7996_net_fill_forward_path,
 	.flow_offload_flush = mt7996_flow_offload_flush,
-	.flow_offload_idle = mt7996_flow_offload_idle,
+	.flow_offload_stats = mt7996_flow_offload_stats,
 #if defined(CONFIG_NET_MEDIATEK_SOC_WED) || defined(CONFIG_MT7996_NPU)
 	.net_setup_tc = mt7996_net_setup_tc,
 #endif
