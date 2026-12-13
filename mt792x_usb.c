@@ -523,14 +523,10 @@ void mt792xu_disconnect(struct usb_interface *usb_intf)
 	cancel_work_sync(&dev->init_work);
 	mt76_worker_disable(&dev->mt76.tx_worker);
 	mt792xu_reset_work_cleanup(dev);
-	if (!test_bit(MT76_STATE_INITIALIZED, &dev->mphy.state)) {
-		set_bit(MT76_MCU_RESET, &dev->mphy.state);
-		wake_up(&dev->mt76.mcu.wait);
-		skb_queue_purge(&dev->mt76.mcu.res_q);
-		set_bit(MT76_REMOVED, &dev->mphy.state);
-		return;
-	}
 
+	/* Even if the init work did not run, probe has submitted the RX
+	 * URBs, so the queues have to be torn down.
+	 */
 	mt76_unregister_device(&dev->mt76);
 
 	set_bit(MT76_MCU_RESET, &dev->mphy.state);
