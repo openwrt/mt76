@@ -912,7 +912,7 @@ mt7915_mac_tx_free(struct mt7915_dev *dev, void *data, int len)
 		u8 i;
 
 		if (WARN_ON_ONCE((void *)cur_info >= end))
-			return;
+			break;
 
 		/*
 		 * 1'b1: new wcid pair.

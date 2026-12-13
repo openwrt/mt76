@@ -1480,7 +1480,7 @@ mt7925_mac_tx_free(struct mt792x_dev *dev, void *data, int len)
 		u8 i;
 
 		if (WARN_ON_ONCE((void *)cur_info >= end))
-			return;
+			break;
 		/* 1'b1: new wcid pair.
 		 * 1'b0: msdu_id with the same 'wcid pair' as above.
 		 */
