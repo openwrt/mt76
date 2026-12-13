@@ -716,6 +716,20 @@ void mt76_connac2_mac_write_txwi(struct mt76_dev *dev, __le32 *txwi,
 }
 EXPORT_SYMBOL_GPL(mt76_connac2_mac_write_txwi);
 
+static void mt76_connac2_tx_ba_start(struct ieee80211_sta *sta, u8 tid)
+{
+	struct mt76_wcid *wcid = (struct mt76_wcid *)sta->drv_priv;
+
+	if (!(sta->deflink.ht_cap.ht_supported || sta->deflink.he_cap.has_he))
+		return;
+
+	if (test_and_set_bit(tid, &wcid->ampdu_state))
+		return;
+
+	if (ieee80211_start_tx_ba_session(sta, tid, 0))
+		clear_bit(tid, &wcid->ampdu_state);
+}
+
 bool mt76_connac2_mac_fill_txs(struct mt76_dev *dev, struct mt76_wcid *wcid,
 			       __le32 *txs_data)
 {
@@ -748,6 +762,7 @@ bool mt76_connac2_mac_fill_txs(struct mt76_dev *dev, struct mt76_wcid *wcid,
 			tid = FIELD_GET(MT_TXS0_TID, txs);
 
 			ieee80211_refresh_tx_agg_session_timer(sta, tid);
+			mt76_connac2_tx_ba_start(sta, tid);
 		}
 	}
 
@@ -1298,12 +1313,10 @@ EXPORT_SYMBOL_GPL(mt76_connac2_mac_fill_rx_rate);
 
 void mt76_connac2_tx_check_aggr(struct ieee80211_sta *sta, __le32 *txwi)
 {
-	struct mt76_wcid *wcid;
 	u16 fc, tid;
 	u32 val;
 
-	if (!sta ||
-	    !(sta->deflink.ht_cap.ht_supported || sta->deflink.he_cap.has_he))
+	if (!sta)
 		return;
 
 	tid = le32_get_bits(txwi[1], MT_TXD1_TID);
@@ -1314,11 +1327,7 @@ void mt76_connac2_tx_check_aggr(struct ieee80211_sta *sta, __le32 *txwi)
 	if (unlikely(fc != (IEEE80211_FTYPE_DATA | IEEE80211_STYPE_QOS_DATA)))
 		return;
 
-	wcid = (struct mt76_wcid *)sta->drv_priv;
-	if (!test_and_set_bit(tid, &wcid->ampdu_state)) {
-		if (ieee80211_start_tx_ba_session(sta, tid, 0))
-			clear_bit(tid, &wcid->ampdu_state);
-	}
+	mt76_connac2_tx_ba_start(sta, tid);
 }
 EXPORT_SYMBOL_GPL(mt76_connac2_tx_check_aggr);
 
