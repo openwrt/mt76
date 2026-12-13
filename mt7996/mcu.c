@@ -4035,22 +4035,39 @@ error_unlock:
 	return err;
 }
 
+static bool
+mt7996_mcu_sta_sgi(struct ieee80211_link_sta *link_sta)
+{
+	switch (link_sta->bandwidth) {
+	case IEEE80211_STA_RX_BW_20:
+		return link_sta->ht_cap.cap & IEEE80211_HT_CAP_SGI_20;
+	case IEEE80211_STA_RX_BW_40:
+		return link_sta->ht_cap.cap & IEEE80211_HT_CAP_SGI_40;
+	case IEEE80211_STA_RX_BW_80:
+		return link_sta->vht_cap.cap & IEEE80211_VHT_CAP_SHORT_GI_80;
+	default:
+		return link_sta->vht_cap.cap & IEEE80211_VHT_CAP_SHORT_GI_160;
+	}
+}
+
 static int
 mt7996_mcu_add_rate_ctrl_fixed(struct mt7996_dev *dev, struct mt7996_sta *msta,
 			       struct ieee80211_vif *vif, u8 link_id)
 {
+	bool fixed_gi = false, fixed_ltf = false, ldpc;
+	struct ieee80211_bss_conf *link_conf;
 	struct ieee80211_link_sta *link_sta;
 	struct cfg80211_bitrate_mask mask;
 	struct mt7996_sta_link *msta_link;
-	bool has_he, fixed_gi = false;
 	struct mt7996_vif_link *link;
 	struct sta_phy_uni phy = {};
 	struct ieee80211_sta *sta;
+	struct ra_rate rate = {};
 	int ret, nrates = 0;
 	enum nl80211_band band;
 	struct mt76_phy *mphy;
-	u8 i, gi, he_ltf;
-	bool fixed_ltf;
+	bool has_he, eht;
+	u8 i, gi, ltf;
 
 #define __sta_phy_bitrate_mask_check(_mcs, _ht)				\
 	do {									\
@@ -4058,9 +4075,10 @@ mt7996_mcu_add_rate_ctrl_fixed(struct mt7996_dev *dev, struct mt7996_sta *msta,
 			if (!mask.control[band]._mcs[i])			\
 				continue;					\
 			nrates += hweight16(mask.control[band]._mcs[i]);	\
-			phy.mcs = ffs(mask.control[band]._mcs[i]) - 1;		\
+			rate.mcs = ffs(mask.control[band]._mcs[i]) - 1;		\
+			rate.nss = i + 1;					\
 			if (_ht)						\
-				phy.mcs += 8 * i;				\
+				rate.mcs += 8 * i;				\
 		}								\
 	} while (0)
 
@@ -4079,59 +4097,101 @@ mt7996_mcu_add_rate_ctrl_fixed(struct mt7996_dev *dev, struct mt7996_sta *msta,
 	if (!link_sta)
 		goto error_unlock;
 
+	link_conf = rcu_dereference(vif->link_conf[link_id]);
+	if (!link_conf)
+		goto error_unlock;
+
 	mphy = mt76_vif_link_phy(&link->mt76);
 	if (!mphy)
 		goto error_unlock;
 
 	band = mphy->chandef.chan->band;
 	has_he = link_sta->he_cap.has_he;
+	eht = link_sta->eht_cap.has_eht;
 	mask = link->bitrate_mask;
+	rate.bw = link_sta->bandwidth;
 
-	if (has_he) {
+	if (eht) {
+		__sta_phy_bitrate_mask_check(eht_mcs, 0);
+		rate.mode = MT_PHY_TYPE_EHT_MU;
+	} else if (has_he) {
 		__sta_phy_bitrate_mask_check(he_mcs, 0);
+		rate.mode = MT_PHY_TYPE_HE_SU;
 	} else if (link_sta->vht_cap.vht_supported) {
 		__sta_phy_bitrate_mask_check(vht_mcs, 0);
+		rate.mode = MT_PHY_TYPE_VHT;
 	} else if (link_sta->ht_cap.ht_supported) {
 		__sta_phy_bitrate_mask_check(ht_mcs, 1);
+		rate.mode = MT_PHY_TYPE_HT;
 	} else {
 		nrates = hweight32(mask.control[band].legacy);
-		phy.mcs = ffs(mask.control[band].legacy) - 1;
+		rate.mcs = ffs(mask.control[band].legacy) - 1;
+		rate.mode = MT_PHY_TYPE_OFDM;
+		rate.bw = 0;
+		/* the 2.4 GHz legacy bitmap starts with the four CCK rates */
+		if (band == NL80211_BAND_2GHZ) {
+			if (rate.mcs < 4)
+				rate.mode = MT_PHY_TYPE_CCK;
+			else
+				rate.mcs -= 4;
+		}
 	}
 
 #undef __sta_phy_bitrate_mask_check
 
+	if (has_he)
+		ldpc = (vif->type != NL80211_IFTYPE_AP || link_conf->he_ldpc) &&
+		       (link_sta->he_cap.he_cap_elem.phy_cap_info[1] &
+			IEEE80211_HE_PHY_CAP1_LDPC_CODING_IN_PAYLOAD);
+	else if (link_sta->vht_cap.vht_supported)
+		ldpc = (vif->type != NL80211_IFTYPE_AP || link_conf->vht_ldpc) &&
+		       (link_sta->vht_cap.cap & IEEE80211_VHT_CAP_RXLDPC);
+	else
+		ldpc = (vif->type != NL80211_IFTYPE_AP || link_conf->ht_ldpc) &&
+		       (link_sta->ht_cap.cap & IEEE80211_HT_CAP_LDPC_CODING);
+
 	if (has_he) {
-		gi = mask.control[band].he_gi;
+		gi = eht ? mask.control[band].eht_gi : mask.control[band].he_gi;
+		ltf = eht ? mask.control[band].eht_ltf : mask.control[band].he_ltf;
 		fixed_gi = gi != GENMASK(7, 0);
+		fixed_ltf = ltf != GENMASK(7, 0);
+		if (!fixed_gi)
+			gi = NL80211_RATE_INFO_HE_GI_0_8;
+		if (!fixed_ltf)
+			ltf = NL80211_RATE_INFO_HE_2XLTF;
+		rate.gi = cpu_to_le16(gi);
+		rate.ltf = cpu_to_le16(ltf);
 	} else if (link_sta->ht_cap.ht_supported) {
-		gi = mask.control[band].gi == NL80211_TXRATE_FORCE_SGI;
 		fixed_gi = mask.control[band].gi != NL80211_TXRATE_DEFAULT_GI;
+		if (fixed_gi)
+			gi = mask.control[band].gi == NL80211_TXRATE_FORCE_SGI;
+		else
+			gi = mt7996_mcu_sta_sgi(link_sta);
+		rate.gi = cpu_to_le16(gi * (BIT(rate.bw + 1) - 1));
 	}
-	he_ltf = mask.control[band].he_ltf;
-	fixed_ltf = has_he && he_ltf != GENMASK(7, 0);
+
+	rate.wlan_idx = cpu_to_le16(msta_link->wcid.idx);
+	rate.ldpc = ldpc ? GENMASK(2, 0) : 0;
+	/* the firmware takes the long preamble CCK rates where set */
+	rate.preamble = !link_conf->use_short_preamble;
+
+	rcu_read_unlock();
+
+	if (nrates == 1)
+		return mt7996_mcu_set_fixed_rate_ctrl(dev, &rate, 0);
+
+	/* only the single rate command carries the EHT GI and LTF */
+	if (eht)
+		return 0;
 
 	/* one GI flag per bandwidth for HT and VHT, one 2-bit field per
 	 * bandwidth for HE
 	 */
-	for (i = 0; i <= link_sta->bandwidth; i++) {
+	for (i = 0; i <= rate.bw; i++) {
 		if (fixed_gi)
 			phy.sgi |= gi << (i << has_he);
 		if (fixed_ltf)
-			phy.he_ltf |= he_ltf << (i << 1);
-	}
-
-	rcu_read_unlock();
-
-	/* fall back to auto rate control */
-	if (!fixed_gi && !fixed_ltf && nrates != 1)
-		return 0;
-
-	/* fixed single rate */
-	if (nrates == 1) {
-		ret = mt7996_mcu_set_fixed_field(dev, msta, &phy, link_id,
-						 RATE_PARAM_FIXED_MCS);
-		if (ret)
-			return ret;
+			phy.he_ltf |= ltf << (i << 1);
 	}
 
 	/* fixed GI */
