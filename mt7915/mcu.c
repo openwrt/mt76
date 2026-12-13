@@ -1555,6 +1555,9 @@ int mt7915_mcu_set_fixed_rate_ctrl(struct mt7915_dev *dev,
 	case RATE_PARAM_AUTO:
 		break;
 	case RATE_PARAM_FIXED:
+		/* the firmware writes the long preamble CCK codes if set */
+		ra->short_preamble = !vif->bss_conf.use_short_preamble;
+		fallthrough;
 	case RATE_PARAM_FIXED_MCS:
 	case RATE_PARAM_FIXED_GI:
 	case RATE_PARAM_FIXED_HE_LTF:
@@ -1574,6 +1577,18 @@ int mt7915_mcu_set_fixed_rate_ctrl(struct mt7915_dev *dev,
 
 	return mt76_mcu_skb_send_msg(&dev->mt76, skb,
 				     MCU_EXT_CMD(STA_REC_UPDATE), true);
+}
+
+void mt7915_mcu_sta_phy_fill(struct sta_phy *phy, bool he, u8 gi, u8 he_ltf,
+			     bool ldpc)
+{
+	u8 i;
+
+	phy->ldpc = ldpc * GENMASK(2, 0);
+	for (i = 0; i <= phy->bw; i++) {
+		phy->sgi |= gi << (i << he);
+		phy->he_ltf |= he_ltf << (i << he);
+	}
 }
 
 int mt7915_mcu_add_smps(struct mt7915_dev *dev, struct ieee80211_vif *vif,
@@ -1721,6 +1736,24 @@ mt7915_mcu_set_spe_idx(struct mt7915_dev *dev, struct ieee80211_vif *vif,
 					      RATE_PARAM_SPE_UPDATE);
 }
 
+static bool
+mt7915_mcu_sta_sgi(struct ieee80211_sta *sta)
+{
+	struct ieee80211_sta_vht_cap *vht_cap = &sta->deflink.vht_cap;
+	struct ieee80211_sta_ht_cap *ht_cap = &sta->deflink.ht_cap;
+
+	switch (sta->deflink.bandwidth) {
+	case IEEE80211_STA_RX_BW_20:
+		return ht_cap->cap & IEEE80211_HT_CAP_SGI_20;
+	case IEEE80211_STA_RX_BW_40:
+		return ht_cap->cap & IEEE80211_HT_CAP_SGI_40;
+	case IEEE80211_STA_RX_BW_80:
+		return vht_cap->cap & IEEE80211_VHT_CAP_SHORT_GI_80;
+	default:
+		return vht_cap->cap & IEEE80211_VHT_CAP_SHORT_GI_160;
+	}
+}
+
 static int
 mt7915_mcu_add_rate_ctrl_fixed(struct mt7915_dev *dev,
 			       struct ieee80211_vif *vif,
@@ -1731,38 +1764,71 @@ mt7915_mcu_add_rate_ctrl_fixed(struct mt7915_dev *dev,
 	struct cfg80211_chan_def *chandef = &mvif->phy->mt76->chandef;
 	struct cfg80211_bitrate_mask *mask = &mvif->bitrate_mask;
 	enum nl80211_band band = chandef->chan->band;
+	bool he = sta->deflink.he_cap.has_he;
 	struct sta_phy phy = {};
+	u8 gi = 0, he_ltf = 0;
 	int ret, nrates = 0;
+	bool ldpc = false;
 
-#define __sta_phy_bitrate_mask_check(_mcs, _gi, _ht, _he)			\
+#define __sta_phy_bitrate_mask_check(_mcs, _ht)					\
 	do {									\
-		u8 i, gi = mask->control[band]._gi;				\
-		gi = (_he) ? gi : gi == NL80211_TXRATE_FORCE_SGI;		\
-		for (i = 0; i <= sta->deflink.bandwidth; i++) {			\
-			phy.sgi |= gi << (i << (_he));				\
-			phy.he_ltf |= mask->control[band].he_ltf << (i << (_he));\
-		}								\
+		u8 i;								\
 		for (i = 0; i < ARRAY_SIZE(mask->control[band]._mcs); i++) {	\
 			if (!mask->control[band]._mcs[i])			\
 				continue;					\
 			nrates += hweight16(mask->control[band]._mcs[i]);	\
 			phy.mcs = ffs(mask->control[band]._mcs[i]) - 1;		\
+			phy.nss = i + 1;					\
 			if (_ht)						\
 				phy.mcs += 8 * i;				\
 		}								\
 	} while (0)
 
-	if (sta->deflink.he_cap.has_he) {
-		__sta_phy_bitrate_mask_check(he_mcs, he_gi, 0, 1);
+	phy.bw = sta->deflink.bandwidth;
+	if (he) {
+		__sta_phy_bitrate_mask_check(he_mcs, 0);
+		phy.type = MT_PHY_TYPE_HE_SU;
+		ldpc = mvif->cap.he_ldpc &&
+		       (sta->deflink.he_cap.he_cap_elem.phy_cap_info[1] &
+			IEEE80211_HE_PHY_CAP1_LDPC_CODING_IN_PAYLOAD);
 	} else if (sta->deflink.vht_cap.vht_supported) {
-		__sta_phy_bitrate_mask_check(vht_mcs, gi, 0, 0);
+		__sta_phy_bitrate_mask_check(vht_mcs, 0);
+		phy.type = MT_PHY_TYPE_VHT;
+		ldpc = mvif->cap.vht_ldpc &&
+		       (sta->deflink.vht_cap.cap & IEEE80211_VHT_CAP_RXLDPC);
 	} else if (sta->deflink.ht_cap.ht_supported) {
-		__sta_phy_bitrate_mask_check(ht_mcs, gi, 1, 0);
+		__sta_phy_bitrate_mask_check(ht_mcs, 1);
+		phy.type = MT_PHY_TYPE_HT;
+		ldpc = mvif->cap.ht_ldpc &&
+		       (sta->deflink.ht_cap.cap & IEEE80211_HT_CAP_LDPC_CODING);
 	} else {
 		nrates = hweight32(mask->control[band].legacy);
 		phy.mcs = ffs(mask->control[band].legacy) - 1;
+		phy.type = MT_PHY_TYPE_OFDM;
+		phy.bw = 0;
+		/* the 2.4 GHz legacy bitmap starts with the four CCK rates */
+		if (band == NL80211_BAND_2GHZ) {
+			if (phy.mcs < 4)
+				phy.type = MT_PHY_TYPE_CCK;
+			else
+				phy.mcs -= 4;
+		}
 	}
 #undef __sta_phy_bitrate_mask_check
+
+	if (he) {
+		gi = mask->control[band].he_gi;
+		if (gi == GENMASK(7, 0))
+			gi = NL80211_RATE_INFO_HE_GI_0_8;
+		he_ltf = mask->control[band].he_ltf;
+		if (he_ltf == GENMASK(7, 0))
+			he_ltf = NL80211_RATE_INFO_HE_2XLTF;
+	} else if (mask->control[band].gi == NL80211_TXRATE_DEFAULT_GI) {
+		gi = mt7915_mcu_sta_sgi(sta);
+	} else {
+		gi = mask->control[band].gi == NL80211_TXRATE_FORCE_SGI;
+	}
+	mt7915_mcu_sta_phy_fill(&phy, he, gi, he_ltf, ldpc);
 
 	/* fall back to auto rate control */
 	if (mask->control[band].gi == NL80211_TXRATE_DEFAULT_GI &&
@@ -1774,7 +1840,7 @@ mt7915_mcu_add_rate_ctrl_fixed(struct mt7915_dev *dev,
 	/* fixed single rate */
 	if (nrates == 1) {
 		ret = mt7915_mcu_set_fixed_rate_ctrl(dev, vif, sta, wcid, &phy,
-						     RATE_PARAM_FIXED_MCS);
+						     RATE_PARAM_FIXED);
 		if (ret)
 			return ret;
 	}
@@ -1789,7 +1855,7 @@ mt7915_mcu_add_rate_ctrl_fixed(struct mt7915_dev *dev,
 		 * actual txrate hardware sends out.
 		 */
 		addr = mt7915_mac_wtbl_lmac_addr(dev, wcid->idx, 7);
-		if (sta->deflink.he_cap.has_he)
+		if (he)
 			mt76_rmw_field(dev, addr, GENMASK(31, 24), phy.sgi);
 		else
 			mt76_rmw_field(dev, addr, GENMASK(15, 12), phy.sgi);

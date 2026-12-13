@@ -1381,7 +1381,7 @@ static ssize_t mt7915_sta_fixed_rate_set(struct file *file,
 	char buf[100], bw_str[sizeof(buf)];
 	int ret;
 	u32 field, bw;
-	u8 i, gi, he_ltf;
+	u8 gi, he_ltf;
 
 	if (count >= sizeof(buf))
 		return -EINVAL;
@@ -1416,11 +1416,8 @@ static ssize_t mt7915_sta_fixed_rate_set(struct file *file,
 		return -EINVAL;
 
 	phy.bw = bw;
-	phy.ldpc = (phy.bw || phy.ldpc) * GENMASK(2, 0);
-	for (i = 0; i <= phy.bw; i++) {
-		phy.sgi |= gi << (i << sta->deflink.he_cap.has_he);
-		phy.he_ltf |= he_ltf << (i << sta->deflink.he_cap.has_he);
-	}
+	mt7915_mcu_sta_phy_fill(&phy, sta->deflink.he_cap.has_he, gi, he_ltf,
+				phy.bw || phy.ldpc);
 	field = RATE_PARAM_FIXED;
 
 out:

@@ -96,6 +96,7 @@ struct mt7915_vif;
 struct mt7915_sta;
 struct mt7915_dfs_pulse;
 struct mt7915_dfs_pattern;
+struct sta_phy;
 
 enum mt7915_txq_id {
 	MT7915_TXQ_FWDL = 16,
@@ -558,6 +559,8 @@ int mt7915_mcu_set_fixed_rate_ctrl(struct mt7915_dev *dev,
 				   struct ieee80211_sta *sta,
 				   struct mt76_wcid *wcid,
 				   void *data, u32 field);
+void mt7915_mcu_sta_phy_fill(struct sta_phy *phy, bool he, u8 gi, u8 he_ltf,
+			     bool ldpc);
 int mt7915_mcu_set_eeprom(struct mt7915_dev *dev);
 int mt7915_mcu_get_eeprom(struct mt7915_dev *dev, u32 offset, u8 *read_buf);
 int mt7915_mcu_get_eeprom_free_block(struct mt7915_dev *dev, u8 *block_num);
