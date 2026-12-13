@@ -76,8 +76,6 @@ static int mt7996_start(struct ieee80211_hw *hw)
 	struct mt7996_dev *dev = mt7996_hw_dev(hw);
 	int ret;
 
-	flush_work(&dev->init_work);
-
 	clear_bit(MT76_RESTART, &dev->mphy.state);
 
 	mutex_lock(&dev->mt76.mutex);

@@ -688,6 +688,17 @@ static void mt7996_mac_init_basic_rates(struct mt7996_dev *dev)
 	}
 }
 
+void mt7996_init_led_mux(struct mt7996_dev *dev)
+{
+	u32 reg;
+
+	if (!IS_ENABLED(CONFIG_MT76_LEDS))
+		return;
+
+	reg = dev->mphy.leds.pin ? MT_LED_GPIO_MUX3 : MT_LED_GPIO_MUX2;
+	mt76_rmw_field(dev, reg, MT_LED_GPIO_SEL_MASK, 4);
+}
+
 void mt7996_mac_init(struct mt7996_dev *dev)
 {
 #define HIF_TXD_V2_1	0x21
@@ -695,11 +706,6 @@ void mt7996_mac_init(struct mt7996_dev *dev)
 	int i, rx_path_type;
 
 	mt76_clear(dev, MT_MDP_DCR2, MT_MDP_DCR2_RX_TRANS_SHORT);
-
-	if (IS_ENABLED(CONFIG_MT76_LEDS)) {
-		i = dev->mphy.leds.pin ? MT_LED_GPIO_MUX3 : MT_LED_GPIO_MUX2;
-		mt76_rmw_field(dev, i, MT_LED_GPIO_SEL_MASK, 4);
-	}
 
 	/* rro module init */
 	if (dev->hif2) {
@@ -865,17 +871,6 @@ mt7996_unregister_phy(struct mt7996_phy *phy)
 {
 	if (phy)
 		mt7996_unregister_thermal(phy);
-}
-
-static void mt7996_init_work(struct work_struct *work)
-{
-	struct mt7996_dev *dev = container_of(work, struct mt7996_dev,
-				 init_work);
-
-	mt7996_mcu_set_eeprom(dev);
-	mt7996_mac_init(dev);
-	mt7996_txbf_init(dev);
-	mt7996_mcu_set_dup_wtbl(dev);
 }
 
 void mt7996_wfsys_reset(struct mt7996_dev *dev)
@@ -1383,7 +1378,6 @@ static int mt7996_init_hardware(struct mt7996_dev *dev)
 		mt76_rmw(dev, MT_AFE_CTL_BAND_PLL_03(MT_BAND1), MT_AFE_CTL_BAND_PLL_03_MSB_EN, 0);
 	}
 
-	INIT_WORK(&dev->init_work, mt7996_init_work);
 	INIT_WORK(&dev->wed_rro.work, mt7996_wed_rro_work);
 	INIT_LIST_HEAD(&dev->wed_rro.poll_list);
 	INIT_LIST_HEAD(&dev->wed_rro.page_cache);
@@ -1918,15 +1912,20 @@ int mt7996_register_device(struct mt7996_dev *dev)
 
 	mt7996_dma_rro_start(dev);
 
+	mt7996_mcu_set_eeprom(dev);
+	mt7996_mac_init(dev);
+	mt7996_txbf_init(dev);
+	mt7996_mcu_set_dup_wtbl(dev);
+
 	ret = mt76_register_device(&dev->mt76, true, mt76_rates,
 				   ARRAY_SIZE(mt76_rates));
 	if (ret)
 		goto stop_hw;
 
+	mt7996_init_led_mux(dev);
+
 	mt7996_for_each_phy(dev, phy)
 		mt7996_thermal_init(phy);
-
-	ieee80211_queue_work(mt76_hw(dev), &dev->init_work);
 
 	mt7996_set_hw_init_done(dev, true);
 
@@ -1942,7 +1941,6 @@ int mt7996_register_device(struct mt7996_dev *dev)
 
 unregister:
 	mt7996_set_hw_init_done(dev, false);
-	cancel_work_sync(&dev->init_work);
 	cancel_work_sync(&dev->dump_work);
 	cancel_work_sync(&dev->reset_work);
 	mt7996_for_each_phy(dev, phy)
@@ -1960,7 +1958,6 @@ void mt7996_unregister_device(struct mt7996_dev *dev)
 	cancel_work_sync(&dev->dump_work);
 	cancel_work_sync(&dev->wed_rro.work);
 	cancel_work_sync(&dev->reset_work);
-	cancel_work_sync(&dev->init_work);
 	cancel_work_sync(&dev->rc_work);
 	mt7996_unregister_phy(mt7996_phy3(dev));
 	mt7996_unregister_phy(mt7996_phy2(dev));

@@ -2619,6 +2619,7 @@ mt7996_mac_restart(struct mt7996_dev *dev)
 		goto out;
 
 	mt7996_mac_init(dev);
+	mt7996_init_led_mux(dev);
 	mt7996_for_each_phy(dev, phy)
 		mt7996_init_txpower(phy);
 	ret = mt7996_txbf_init(dev);
