@@ -97,7 +97,7 @@ mt76_connac3_mac_decode_he_mu_radiotap(struct sk_buff *skb, __le32 *rxv)
 
 		ru_l = le32_get_bits(rxv[16], MT_CRXV_HE_RU3_L);
 		ru_h = le32_get_bits(rxv[17], MT_CRXV_HE_RU3_H) & 0x7;
-		he_mu->ru_ch2[1] = (u8)(ru_l | ru_h << 4);
+		he_mu->ru_ch2[1] = (u8)(ru_l | ru_h << 5);
 	}
 }
 
