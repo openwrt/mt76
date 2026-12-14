@@ -714,7 +714,7 @@ mt76u_requeue_rx_entry(struct mt76_dev *dev, struct mt76_queue *q,
 {
 	unsigned long flags;
 
-	/* -EPERM: poisoned by mt76u_stop_rx(); -ENODEV: the device is gone */
+	/* -EPERM: the URB is poisoned; -ENODEV: the device is gone */
 	if (err != -EPERM && err != -ENODEV)
 		dev_err_ratelimited(dev->dev, "rx urb submit failed: %d\n",
 				    err);
@@ -865,11 +865,14 @@ static void mt76u_free_rx(struct mt76_dev *dev)
 		mt76u_free_rx_queue(dev, &dev->q_rx[i]);
 }
 
-void mt76u_stop_rx(struct mt76_dev *dev)
+/* Poison every RX URB, shut the retry timer down, then wait for any poll
+ * they may have started
+ */
+static void mt76u_poison_rx(struct mt76_dev *dev)
 {
 	int i;
 
-	mt76_worker_disable(&dev->usb.rx_worker);
+	lockdep_assert_held(&dev->usb.rx_mutex);
 
 	mt76_for_each_q_rx(dev, i) {
 		struct mt76_queue *q = &dev->q_rx[i];
@@ -889,30 +892,67 @@ void mt76u_stop_rx(struct mt76_dev *dev)
 	if (dev->napi_dev)
 		napi_synchronize(&dev->napi[MT_RXQ_MAIN]);
 }
+
+static void __mt76u_stop_rx(struct mt76_dev *dev)
+{
+	if (dev->usb.rx_stopped)
+		return;
+
+	mt76_worker_disable(&dev->usb.rx_worker);
+	mt76u_poison_rx(dev);
+	dev->usb.rx_stopped = true;
+}
+
+void mt76u_stop_rx(struct mt76_dev *dev)
+{
+	mutex_lock(&dev->usb.rx_mutex);
+	__mt76u_stop_rx(dev);
+	mutex_unlock(&dev->usb.rx_mutex);
+}
 EXPORT_SYMBOL_GPL(mt76u_stop_rx);
 
 int mt76u_resume_rx(struct mt76_dev *dev)
 {
-	int i;
+	int i, err = 0;
 
-	/* mt76u_stop_rx() shut the timer down */
+	mutex_lock(&dev->usb.rx_mutex);
+
+	/* RX is not always stopped here: after a failed suspend, the USB core
+	 * has flushed the URBs with no stop before it, and the reset work may
+	 * have resumed RX since. Stop it, so that every URB is poisoned once
+	 * and goes out again below.
+	 */
+	__mt76u_stop_rx(dev);
+
+	/* The timer is shut down here */
 	timer_setup(&dev->usb.rx_retry, mt76u_rx_retry, 0);
 
+	/* Unpoison every queue first, so that a failed submit leaves the
+	 * poison counts equal
+	 */
 	mt76_for_each_q_rx(dev, i) {
 		struct mt76_queue *q = &dev->q_rx[i];
-		int err, j;
+		int j;
 
 		for (j = 0; j < q->ndesc; j++)
 			usb_unpoison_urb(q->entry[j].urb);
-
-		err = mt76u_submit_rx_buffers(dev, i);
-		if (err < 0)
-			return err;
 	}
 
-	mt76_worker_enable(&dev->usb.rx_worker);
+	mt76_for_each_q_rx(dev, i) {
+		err = mt76u_submit_rx_buffers(dev, i);
+		if (err < 0) {
+			/* Leave RX stopped for the next resume */
+			mt76u_poison_rx(dev);
+			goto out;
+		}
+	}
 
-	return 0;
+	dev->usb.rx_stopped = false;
+	mt76_worker_enable(&dev->usb.rx_worker);
+out:
+	mutex_unlock(&dev->usb.rx_mutex);
+
+	return err;
 }
 EXPORT_SYMBOL_GPL(mt76u_resume_rx);
 
@@ -1275,6 +1315,7 @@ int __mt76u_init(struct mt76_dev *dev, struct usb_interface *intf,
 
 	INIT_WORK(&usb->stat_work, mt76u_tx_status_data);
 	timer_setup(&usb->rx_retry, mt76u_rx_retry, 0);
+	mutex_init(&usb->rx_mutex);
 
 	usb->data_len = usb_maxpacket(udev, usb_sndctrlpipe(udev, 0));
 	if (usb->data_len < 32)
