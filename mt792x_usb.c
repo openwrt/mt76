@@ -36,9 +36,14 @@ static void mt792xu_reset_work(struct work_struct *work)
 
 static void mt792xu_queue_usb_reset(struct mt792x_dev *dev, int err)
 {
-	/* schedule_work() fails once the teardown has disabled the work */
+	/* Use the freezable workqueue so that the reset does not run during
+	 * a system sleep: a suspended device is not reset, and until the
+	 * resume is over, the PM core holds the locks that the reset and its
+	 * unbind need. queue_work() fails once the teardown has disabled
+	 * the work.
+	 */
 	if (!atomic_xchg(&dev->usb_reset_pending, 1) &&
-	    schedule_work(&dev->usb_reset_work))
+	    queue_work(system_freezable_wq, &dev->usb_reset_work))
 		dev_warn(dev->mt76.dev,
 			 "USB transport access failed (%d), queueing device reset\n",
 			 err);
