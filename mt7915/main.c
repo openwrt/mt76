@@ -497,6 +497,24 @@ out:
 	return err;
 }
 
+static void
+mt7915_bss_rfch_update_iter(void *data, u8 *mac, struct ieee80211_vif *vif)
+{
+	struct mt7915_phy *phy = data;
+	bool bss_added;
+
+	if (vif->type == NL80211_IFTYPE_MONITOR)
+		return;
+
+	if (vif->type == NL80211_IFTYPE_STATION)
+		bss_added = !is_zero_ether_addr(vif->bss_conf.bssid);
+	else
+		bss_added = vif->bss_conf.enable_beacon;
+
+	if (bss_added)
+		mt7915_mcu_update_bss_rfch(phy, vif);
+}
+
 static int mt7915_config(struct ieee80211_hw *hw, int radio_idx,
 			 u32 changed)
 {
@@ -546,6 +564,14 @@ static int mt7915_config(struct ieee80211_hw *hw, int radio_idx,
 		mt76_testmode_reset(phy->mt76, true);
 		mt76_wr(dev, MT_WF_RFCR(band), rxfilter);
 	}
+
+	if ((changed & IEEE80211_CONF_CHANGE_CHANNEL) &&
+	    !(hw->conf.flags & IEEE80211_CONF_OFFCHANNEL) &&
+	    !mt76_testmode_enabled(phy->mt76))
+		ieee80211_iterate_active_interfaces_mtx(hw,
+							IEEE80211_IFACE_ITER_NORMAL,
+							mt7915_bss_rfch_update_iter,
+							phy);
 
 	mutex_unlock(&dev->mt76.mutex);
 
