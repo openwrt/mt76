@@ -1328,9 +1328,15 @@ int mt7915_register_device(struct mt7915_dev *dev)
 	if (ret)
 		goto free_phy2;
 
-	mt7915_mcu_set_eeprom(dev);
+	ret = mt7915_mcu_set_eeprom(dev);
+	if (ret)
+		goto stop_hw;
+
 	mt7915_mac_init(dev);
-	mt7915_txbf_init(dev);
+
+	ret = mt7915_txbf_init(dev);
+	if (ret)
+		goto stop_hw;
 
 	mt7915_init_wiphy(&dev->phy);
 
