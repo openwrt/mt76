@@ -642,7 +642,7 @@ mt76u_process_rx_entry(struct mt76_dev *dev, struct mt76_queue *q,
 	mt76u_rx_set_bufs(q, urb, bufs, nsgs);
 
 	skb_mark_for_recycle(skb);
-	dev->drv->rx_skb(dev, MT_RXQ_MAIN, skb, NULL);
+	dev->drv->rx_skb(dev, q - dev->q_rx, skb, NULL);
 }
 
 static void mt76u_complete_rx(struct urb *urb)
@@ -802,6 +802,11 @@ static void mt76u_rx_worker(struct mt76_worker *w)
 			continue;
 
 		mt76u_process_rx_queue(dev, &dev->q_rx[i]);
+
+		/* The NAPI poll takes frames off the main queue's list only */
+		local_bh_disable();
+		mt76_rx_poll_complete(dev, i, NULL);
+		local_bh_enable();
 	}
 	rcu_read_unlock();
 }
