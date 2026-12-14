@@ -722,6 +722,8 @@ struct mt76_usb {
 	struct mt76_worker status_worker;
 	struct mt76_worker rx_worker;
 	struct timer_list rx_retry;
+	unsigned long rx_retry_mask;	/* the queues the timer has to run */
+	unsigned long rx_retry_delay[__MT_RXQ_MAX];	/* in jiffies */
 	struct mutex rx_mutex;	/* RX stop and resume; protects rx_stopped */
 	bool rx_stopped;
 

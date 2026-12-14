@@ -10,6 +10,7 @@
 
 #define MT_VEND_REQ_MAX_RETRY	10
 #define MT_VEND_REQ_TOUT_MS	300
+#define MT76U_RX_RETRY_MAX	(HZ / 8)
 
 static bool disable_usb_sg;
 module_param_named(disable_usb_sg, disable_usb_sg, bool, 0644);
@@ -694,13 +695,18 @@ mt76u_submit_rx_buf(struct mt76_dev *dev, enum mt76_rxq_id qid,
 	return usb_submit_urb(urb, GFP_ATOMIC);
 }
 
+/* Run only the queue that had a submit refused: the other one may not be set
+ * up yet, and it has nothing to do.
+ */
 static void mt76u_rx_retry(struct timer_list *t)
 {
 	struct mt76_usb *usb = timer_container_of(usb, t, rx_retry);
 	struct mt76_dev *dev = container_of(usb, struct mt76_dev, usb);
 
-	napi_schedule(&dev->napi[MT_RXQ_MAIN]);
-	mt76_worker_schedule(&usb->rx_worker);
+	if (test_and_clear_bit(MT_RXQ_MAIN, &usb->rx_retry_mask))
+		napi_schedule(&dev->napi[MT_RXQ_MAIN]);
+	if (test_and_clear_bit(MT_RXQ_MCU, &usb->rx_retry_mask))
+		mt76_worker_schedule(&usb->rx_worker);
 }
 
 /* q->head waits for a URB that was not submitted, so it has to go out before
@@ -726,8 +732,23 @@ mt76u_requeue_rx_entry(struct mt76_dev *dev, struct mt76_queue *q,
 	q->queued++;
 	spin_unlock_irqrestore(&q->lock, flags);
 
-	if (err == -ENOMEM || err == -EAGAIN)
-		mod_timer(&dev->usb.rx_retry, jiffies + 1);
+	if (err == -ENOMEM || err == -EAGAIN) {
+		int qid = q - &dev->q_rx[MT_RXQ_MAIN];
+		unsigned long delay = dev->usb.rx_retry_delay[qid];
+
+		/* The next tick, then twice as long each time the first submit
+		 * after a run of the timer is refused. A submit refused while
+		 * the timer is still pending for this queue does not make the
+		 * wait longer.
+		 */
+		if (!test_and_set_bit(qid, &dev->usb.rx_retry_mask) || !delay) {
+			delay = clamp_t(unsigned long, 2 * delay, 1,
+					MT76U_RX_RETRY_MAX);
+			dev->usb.rx_retry_delay[qid] = delay;
+		}
+
+		timer_reduce(&dev->usb.rx_retry, jiffies + delay);
+	}
 }
 
 static void
@@ -747,6 +768,7 @@ mt76u_process_rx_queue(struct mt76_dev *dev, struct mt76_queue *q)
 			mt76u_requeue_rx_entry(dev, q, urb, err);
 			break;
 		}
+		dev->usb.rx_retry_delay[qid] = 0;
 	}
 }
 
@@ -924,7 +946,9 @@ int mt76u_resume_rx(struct mt76_dev *dev)
 	 */
 	__mt76u_stop_rx(dev);
 
-	/* The timer is shut down here */
+	/* The timer is shut down here; the backoff starts over too */
+	dev->usb.rx_retry_mask = 0;
+	memset(dev->usb.rx_retry_delay, 0, sizeof(dev->usb.rx_retry_delay));
 	timer_setup(&dev->usb.rx_retry, mt76u_rx_retry, 0);
 
 	/* Unpoison every queue first, so that a failed submit leaves the
