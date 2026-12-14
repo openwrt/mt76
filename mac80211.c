@@ -598,8 +598,11 @@ int mt76_register_phy(struct mt76_phy *phy, bool vht,
 
 	if ((void *)phy == phy->hw->priv) {
 		ret = ieee80211_register_hw(phy->hw);
-		if (ret)
+		if (ret) {
+			if (IS_ENABLED(CONFIG_MT76_LEDS))
+				mt76_led_cleanup(phy);
 			return ret;
+		}
 	}
 
 	set_bit(MT76_STATE_REGISTERED, &phy->state);
@@ -856,8 +859,11 @@ int mt76_register_device(struct mt76_dev *dev, bool vht,
 	}
 
 	ret = ieee80211_register_hw(hw);
-	if (ret)
+	if (ret) {
+		if (IS_ENABLED(CONFIG_MT76_LEDS))
+			mt76_led_cleanup(phy);
 		return ret;
+	}
 
 	WARN_ON(mt76_worker_setup(hw, &dev->tx_worker, NULL, "tx"));
 	set_bit(MT76_STATE_REGISTERED, &phy->state);
