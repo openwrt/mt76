@@ -71,6 +71,8 @@ enum mt7925_roc_req {
 	MT7925_ROC_REQ_DFS_CAC = 4,
 	MT7925_ROC_REQ_MLSR_AG = 10,
 	MT7925_ROC_REQ_MLSR_AA,
+	MT7925_ROC_REQ_HYBRID = 12,	/* CH_REQ_TYPE_HYBRID_MLO_MLSR_JOIN, 3-link */
+	MT7925_ROC_REQ_EMLSR = 13,	/* CH_REQ_TYPE_MLO_EMLSR_JOIN, needs FW support */
 	MT7925_ROC_REQ_NUM
 };
 
@@ -78,6 +80,15 @@ enum mt7925_roc_req {
 #define MT7925_P2P_CHNL_HOLD_TIME_MS		3000
 #define MT7925_P2P_GC_JOIN_CH_REQ_INTERVAL_MS	4000
 
+/* MLO links of a station: 2 for MLSR/EMLSR, 3 for hybrid */
+#define MT7925_MLO_MAX_LINKS		2
+#define MT7925_MLO_MAX_HYBRID_LINKS	3
+
+/* roc_acquire_tlv extra_info bits */
+enum {
+	MT7925_ROC_EXTRA_INFO_MULTI_LINK,	/* BIT(0): MLO channel request */
+	MT7925_ROC_EXTRA_INFO_EMLSR,		/* BIT(1): unused by FW, kept for parity */
+};
 enum {
 	UNI_EVENT_ROC_GRANT = 0,
 	UNI_EVENT_ROC_GRANT_SUB_LINK = 4,
@@ -284,6 +295,14 @@ static inline u8 mt7927_band_idx(enum nl80211_band band)
 	default:
 		return 1;
 	}
+}
+
+/* Three or more links run as hybrid MLO, one link per band */
+static inline bool
+mt7925_mlo_is_3_links_hybrid(struct mt792x_phy *phy, u16 links)
+{
+	return (phy->chip_cap & BIT_ULL(MT792x_CHIP_CAP_MLO_HYBRID_EN)) &&
+	       hweight16(links) >= 3;
 }
 
 extern const struct ieee80211_ops mt7925_ops;

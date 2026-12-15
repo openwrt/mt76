@@ -473,16 +473,30 @@ mt7925_mcu_connection_loss_event(struct mt792x_dev *dev, struct sk_buff *skb)
 static void
 mt7925_mcu_roc_iter(void *priv, u8 *mac, struct ieee80211_vif *vif)
 {
-	struct mt76_vif_link *mvif = (struct mt76_vif_link *)vif->drv_priv;
+	struct mt792x_vif *mvif = (struct mt792x_vif *)vif->drv_priv;
 	struct mt7925_roc_grant_tlv *grant = priv;
+	struct mt792x_bss_conf *mconf;
+	unsigned long valid_links;
+	unsigned int link_id;
 
-	if (ieee80211_vif_is_mld(vif) && vif->type == NL80211_IFTYPE_STATION)
+	/* MLD STA: update band_idx of the granted link */
+	if (ieee80211_vif_is_mld(vif) && vif->type == NL80211_IFTYPE_STATION) {
+		valid_links = READ_ONCE(mvif->valid_links);
+		for_each_set_bit(link_id, &valid_links, IEEE80211_MLD_MAX_NUM_LINKS) {
+			/* RCU iterator, no mutex held */
+			mconf = rcu_dereference(mvif->link_conf[link_id]);
+			if (mconf && mconf->mt76.idx == grant->bss_idx) {
+				mconf->mt76.band_idx = grant->dbdcband;
+				break;
+			}
+		}
+		return;
+	}
+
+	if (mvif->bss_conf.mt76.idx != grant->bss_idx)
 		return;
 
-	if (mvif->idx != grant->bss_idx)
-		return;
-
-	mvif->band_idx = grant->dbdcband;
+	mvif->bss_conf.mt76.band_idx = grant->dbdcband;
 }
 
 static void mt7925_mcu_roc_handle_grant(struct mt792x_dev *dev,
@@ -516,14 +530,34 @@ static void mt7925_mcu_roc_handle_grant(struct mt792x_dev *dev,
 	if (grant->reqtype == MT7925_ROC_REQ_ROC)
 		ieee80211_ready_on_channel(hw);
 	else if (grant->reqtype == MT7925_ROC_REQ_JOIN ||
-		 grant->reqtype == MT7925_ROC_REQ_GO_START_BSS)
+		 grant->reqtype == MT7925_ROC_REQ_GO_START_BSS ||
+		 dev->phy.roc_is_mlo)
+		/* MLO grants also carry the primary link band */
 		ieee80211_iterate_active_interfaces_atomic(hw,
-						IEEE80211_IFACE_ITER_RESUME_ALL,
-						mt7925_mcu_roc_iter, grant);
+					   IEEE80211_IFACE_ITER_RESUME_ALL,
+					   mt7925_mcu_roc_iter, grant);
 	dev->phy.roc_grant = true;
 	spin_unlock_bh(&dev->phy.roc_lock);
 
 	wake_up(&dev->phy.roc_wait);
+}
+
+static void mt7925_mcu_roc_handle_sub_link_grant(struct mt792x_dev *dev,
+						 struct tlv *tlv)
+{
+	struct mt7925_roc_grant_tlv *grant;
+
+	grant = (struct mt7925_roc_grant_tlv *)tlv;
+
+	spin_lock_bh(&dev->phy.roc_lock);
+	/* drop a grant of a request that is no longer pending */
+	if (grant->tokenid == dev->phy.roc_token_id &&
+	    test_bit(MT76_STATE_ROC, &dev->phy.mt76->state))
+		/* per-link grant: only update the link band */
+		ieee80211_iterate_active_interfaces_atomic(dev->mt76.hw,
+							   IEEE80211_IFACE_ITER_RESUME_ALL,
+							   mt7925_mcu_roc_iter, grant);
+	spin_unlock_bh(&dev->phy.roc_lock);
 }
 
 static void
@@ -589,6 +623,11 @@ mt7925_mcu_uni_roc_event(struct mt792x_dev *dev, struct sk_buff *skb)
 			mt7925_mcu_roc_handle_grant(dev, tlv);
 			break;
 		case UNI_EVENT_ROC_GRANT_SUB_LINK:
+			if (le16_to_cpu(tlv->len) <
+			    sizeof(struct mt7925_roc_grant_tlv))
+				break;
+
+			mt7925_mcu_roc_handle_sub_link_grant(dev, tlv);
 			break;
 		}
 	}
@@ -1840,52 +1879,70 @@ int mt7925_mcu_add_key(struct mt76_dev *dev, struct ieee80211_vif *vif,
 int mt7925_mcu_set_mlo_roc(struct mt792x_phy *phy, struct mt792x_bss_conf *mconf,
 			   u16 sel_links, int duration, u8 token_id)
 {
-	struct mt792x_vif *mvif = mconf->vif;
-	struct ieee80211_vif *vif = container_of((void *)mvif,
-						 struct ieee80211_vif, drv_priv);
-	struct ieee80211_bss_conf *link_conf;
-	struct ieee80211_channel *chan;
-	const u8 ch_band[] = {
-		[NL80211_BAND_2GHZ] = 1,
-		[NL80211_BAND_5GHZ] = 2,
-		[NL80211_BAND_6GHZ] = 3,
+	struct {
+		struct {
+			u8 rsv[4];
+		} __packed hdr;
+		struct roc_acquire_tlv roc[3];
+	} __packed req = {
+			.roc[0].tag = cpu_to_le16(UNI_ROC_NUM),
+			.roc[0].len = cpu_to_le16(sizeof(struct roc_acquire_tlv)),
+			.roc[1].tag = cpu_to_le16(UNI_ROC_NUM),
+			.roc[1].len = cpu_to_le16(sizeof(struct roc_acquire_tlv)),
+			.roc[2].tag = cpu_to_le16(UNI_ROC_NUM),
+			.roc[2].len = cpu_to_le16(sizeof(struct roc_acquire_tlv))
 	};
-	enum mt7925_roc_req type;
-	int center_ch, i = 0;
-	bool is_AG_band = false;
 	struct {
 		u8 id;
 		u8 bss_idx;
 		u16 tag;
 		struct mt792x_bss_conf *mconf;
 		struct ieee80211_channel *chan;
-	} links[2];
-
-	struct {
-		struct {
-			u8 rsv[4];
-		} __packed hdr;
-		struct roc_acquire_tlv roc[2];
-	} __packed req = {
-			.roc[0].tag = cpu_to_le16(UNI_ROC_NUM),
-			.roc[0].len = cpu_to_le16(sizeof(struct roc_acquire_tlv)),
-			.roc[1].tag = cpu_to_le16(UNI_ROC_NUM),
-			.roc[1].len = cpu_to_le16(sizeof(struct roc_acquire_tlv))
-	};
-
+		struct cfg80211_chan_def *chandef;
+	} links[3];
+	struct ieee80211_vif *vif = container_of((void *)mconf->vif,
+						 struct ieee80211_vif, drv_priv);
 	struct wiphy *wiphy = phy->mt76->hw->wiphy;
+	struct ieee80211_bss_conf *link_conf;
+	struct mt792x_vif *mvif = mconf->vif;
+	struct ieee80211_channel *chan;
+	enum mt7925_roc_req type;
+	bool is_AG_band = false;
+	const u8 ch_band[] = {
+		[NL80211_BAND_2GHZ] = 1,
+		[NL80211_BAND_5GHZ] = 2,
+		[NL80211_BAND_6GHZ] = 3,
+	};
+	int center_ch, i = 0;
+	u8 nlinks, max_links;
+	u16 rem_links;
 
-	if (!mconf || hweight16(vif->valid_links) < 2 ||
-	    hweight16(sel_links) != 2)
+	/* 2-link MLSR/EMLSR always; 3-link HYBRID only if the chip supports it */
+	max_links = MT7925_MLO_MAX_LINKS;
+	if (phy->chip_cap & BIT_ULL(MT792x_CHIP_CAP_MLO_HYBRID_EN))
+		max_links = MT7925_MLO_MAX_HYBRID_LINKS;
+	nlinks = hweight16(sel_links);
+	if (!mconf || hweight16(vif->valid_links) < 2)
 		return -EPERM;
+	if (nlinks < 2)
+		return -EINVAL;
 
-	for (i = 0; i < ARRAY_SIZE(links); i++) {
-		links[i].id = i ? __ffs(~BIT(mconf->link_id) & sel_links) :
-				 mconf->link_id;
+	nlinks = min_t(u8, nlinks, max_links);
+
+	/* primary link first, then the remaining links one by one */
+	rem_links = sel_links & ~BIT(mconf->link_id);
+	for (i = 0; i < nlinks; i++) {
+		if (i == 0) {
+			links[i].id = mconf->link_id;
+		} else {
+			links[i].id = __ffs(rem_links);
+			rem_links &= ~BIT(links[i].id);
+		}
 		link_conf = mt792x_vif_to_bss_conf(vif, links[i].id);
 		if (WARN_ON_ONCE(!link_conf))
 			return -EPERM;
 
+		links[i].chandef = &link_conf->chanreq.oper;
 		links[i].chan = link_conf->chanreq.oper.chan;
 		if (WARN_ON_ONCE(!links[i].chan))
 			return -EPERM;
@@ -1898,18 +1955,37 @@ int mt7925_mcu_set_mlo_roc(struct mt792x_phy *phy, struct mt792x_bss_conf *mconf
 	}
 
 	if (!(wiphy->iftype_ext_capab[0].mld_capa_and_ops &
-	      IEEE80211_MLD_CAP_OP_MAX_SIMUL_LINKS))
-		type = is_AG_band ? MT7925_ROC_REQ_MLSR_AG :
-				    MT7925_ROC_REQ_MLSR_AA;
-	else
+	      IEEE80211_MLD_CAP_OP_MAX_SIMUL_LINKS)) {
+		/* Three links use HYBRID. Otherwise use MLSR, since EMLSR_JOIN
+		 * does not place two same-band links on separate DBDC bands.
+		 */
+		if (mt7925_mlo_is_3_links_hybrid(phy, sel_links))
+			type = MT7925_ROC_REQ_HYBRID;
+		else
+			type = is_AG_band ? MT7925_ROC_REQ_MLSR_AG :
+					    MT7925_ROC_REQ_MLSR_AA;
+	} else {
 		type = MT7925_ROC_REQ_JOIN;
+	}
 
-	for (i = 0; i < ARRAY_SIZE(links) && i < hweight16(vif->active_links); i++) {
+	for (i = 0; i < nlinks; i++) {
+		struct cfg80211_chan_def *chandef = links[i].chandef;
+		u8 center_ch2 = 0;
+		u8 bw;
+
 		if (WARN_ON_ONCE(!links[i].mconf || !links[i].chan))
 			continue;
 
 		chan = links[i].chan;
-		center_ch = ieee80211_frequency_to_channel(chan->center_freq);
+		/* use the actual operating bandwidth / center, not a fixed
+		 * 20 MHz assumption
+		 */
+		bw = mt792x_chandef_to_cw(chandef);
+		center_ch = ieee80211_frequency_to_channel(chandef->center_freq1);
+		if (chandef->center_freq2)
+			center_ch2 =
+				ieee80211_frequency_to_channel(chandef->center_freq2);
+
 		req.roc[i].len = cpu_to_le16(sizeof(struct roc_acquire_tlv));
 		req.roc[i].tag = cpu_to_le16(links[i].tag);
 		req.roc[i].tokenid = token_id;
@@ -1917,28 +1993,39 @@ int mt7925_mcu_set_mlo_roc(struct mt792x_phy *phy, struct mt792x_bss_conf *mconf
 		req.roc[i].maxinterval = cpu_to_le32(duration);
 		req.roc[i].bss_idx = links[i].mconf->mt76.idx;
 		req.roc[i].control_channel = chan->hw_value;
-		req.roc[i].bw = CMD_CBW_20MHZ;
-		req.roc[i].bw_from_ap = CMD_CBW_20MHZ;
+		req.roc[i].bw = bw;
+		req.roc[i].bw_from_ap = bw;
 		req.roc[i].center_chan = center_ch;
 		req.roc[i].center_chan_from_ap = center_ch;
-		req.roc[i].center_chan2 = 0;
-		req.roc[i].center_chan2_from_ap = 0;
+		req.roc[i].center_chan2 = center_ch2;
+		req.roc[i].center_chan2_from_ap = center_ch2;
 
 		/* STR enables DBDC on all bands; otherwise let firmware pick */
 		req.roc[i].dbdcband = type == MT7925_ROC_REQ_JOIN ?
 				      MT792x_BAND_ALL :
 				      MT792x_BAND_AUTO;
 
-		if (chan->hw_value < center_ch)
-			req.roc[i].sco = IEEE80211_HT_PARAM_CHA_SEC_ABOVE;
-		else if (chan->hw_value > center_ch)
-			req.roc[i].sco = IEEE80211_HT_PARAM_CHA_SEC_BELOW;
+		if (nl80211_chan_width_to_mhz(chandef->width) >= 40) {
+			int pri40_freq;
+
+			pri40_freq = cfg80211_chandef_primary(chandef,
+							      NL80211_CHAN_WIDTH_40,
+							      NULL);
+			if (pri40_freq > 0)
+				req.roc[i].sco = chan->center_freq < pri40_freq ?
+						 IEEE80211_HT_PARAM_CHA_SEC_ABOVE :
+						 IEEE80211_HT_PARAM_CHA_SEC_BELOW;
+		}
 
 		req.roc[i].band = ch_band[chan->band];
+
+		/* mark as a multi-link channel request */
+		req.roc[i].extra_info = BIT(MT7925_ROC_EXTRA_INFO_MULTI_LINK);
 	}
 
 	return mt76_mcu_send_msg(&mvif->phy->dev->mt76, MCU_UNI_CMD(ROC),
-				 &req, sizeof(req), true);
+				 &req, sizeof(req.hdr) + nlinks * sizeof(req.roc[0]),
+				 true);
 }
 
 /* CNM uses bw / center_chan to pick the band and to decide whether a request

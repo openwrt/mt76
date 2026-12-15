@@ -693,17 +693,25 @@ static bool mt7925_roc_granted(struct mt792x_phy *phy)
 	return granted;
 }
 
+static bool mt7925_roc_stop(struct mt792x_phy *phy, bool *report)
+{
+	if (!mt7925_roc_clear(phy, report))
+		return false;
+
+	timer_delete_sync(&phy->roc_timer);
+
+	cancel_work(&phy->roc_work);
+
+	return true;
+}
+
 void mt7925_roc_abort_sync(struct mt792x_dev *dev)
 {
 	struct mt792x_phy *phy = &dev->phy;
 	bool report;
 
-	if (!mt7925_roc_clear(phy, &report))
+	if (!mt7925_roc_stop(phy, &report))
 		return;
-
-	timer_delete_sync(&phy->roc_timer);
-
-	cancel_work(&phy->roc_work);
 
 	mt7925_roc_abort_all(phy, phy->roc_token_id, phy->roc_bss_idx);
 
@@ -718,11 +726,10 @@ static int mt7925_abort_roc(struct mt792x_phy *phy,
 	bool report = false;
 	int err = 0;
 
-	timer_delete_sync(&phy->roc_timer);
-	cancel_work_sync(&phy->roc_work);
-
 	mt792x_mutex_acquire(phy->dev);
-	if (mt7925_roc_clear(phy, cancel ? NULL : &report))
+	if (phy->roc_token_id == mconf->vif->roc_token &&
+	    phy->roc_bss_idx == mconf->mt76.idx &&
+	    mt7925_roc_stop(phy, cancel ? NULL : &report))
 		err = mt7925_mcu_abort_roc(phy, mconf->mt76.idx,
 					   phy->roc_token_id);
 	mt792x_mutex_release(phy->dev);
@@ -821,7 +828,11 @@ static int mt7925_set_roc(struct mt792x_phy *phy,
 	}
 
 	token = ++phy->roc_token_id;
+	mconf->vif->roc_token = token;
 	phy->roc_bss_idx = mconf->mt76.idx;
+
+	/* plain ROC, see mt7925_set_mlo_roc() */
+	phy->roc_is_mlo = false;
 	phy->roc_grant = false;
 	phy->roc_expiry_token = -1;
 	phy->roc_notify = type == MT7925_ROC_REQ_ROC;
@@ -852,16 +863,15 @@ static int mt7925_set_mlo_roc(struct mt792x_phy *phy,
 	int err;
 	u8 token;
 
-	mt7925_roc_stale_reclaim(phy);
+	mt7925_roc_abort_sync(phy->dev);
 
 	spin_lock_bh(&phy->roc_lock);
-	if (WARN_ON_ONCE(test_and_set_bit(MT76_STATE_ROC, &phy->mt76->state))) {
-		spin_unlock_bh(&phy->roc_lock);
-		return -EBUSY;
-	}
+	set_bit(MT76_STATE_ROC, &phy->mt76->state);
 
 	token = ++phy->roc_token_id;
+	mconf->vif->roc_token = token;
 	phy->roc_bss_idx = mconf->mt76.idx;
+	phy->roc_is_mlo = true;
 	phy->roc_grant = false;
 	phy->roc_expiry_token = -1;
 	phy->roc_notify = false;
@@ -2592,6 +2602,7 @@ static void mt7925_mgd_prepare_tx(struct ieee80211_hw *hw,
 {
 	struct mt792x_vif *mvif = (struct mt792x_vif *)vif->drv_priv;
 	struct mt792x_dev *dev = mt792x_hw_dev(hw);
+	struct mt792x_bss_conf *mconf;
 	u16 duration = info->duration ? info->duration :
 		       jiffies_to_msecs(HZ);
 
@@ -2602,9 +2613,14 @@ static void mt7925_mgd_prepare_tx(struct ieee80211_hw *hw,
 		duration = MT7925_P2P_GC_JOIN_CH_REQ_INTERVAL_MS;
 
 	mt792x_mutex_acquire(dev);
-	mt7925_set_roc(mvif->phy, &mvif->bss_conf,
-		       mvif->bss_conf.mt76.ctx->def.chan, duration,
-		       MT7925_ROC_REQ_JOIN);
+
+	mconf = mt792x_vif_to_link(mvif, info->link_id);
+
+	/* an inactive MLO link may have no chanctx */
+	if (mconf->mt76.ctx)
+		mt7925_set_roc(mvif->phy, mconf, mconf->mt76.ctx->def.chan,
+			       duration, MT7925_ROC_REQ_JOIN);
+
 	mt792x_mutex_release(dev);
 }
 
@@ -2613,6 +2629,8 @@ static void mt7925_mgd_complete_tx(struct ieee80211_hw *hw,
 				   struct ieee80211_prep_tx_info *info)
 {
 	struct mt792x_vif *mvif = (struct mt792x_vif *)vif->drv_priv;
+	struct mt792x_dev *dev = mt792x_hw_dev(hw);
+	struct mt792x_bss_conf *mconf;
 
 	if (info->was_assoc)
 		return;
@@ -2630,7 +2648,14 @@ static void mt7925_mgd_complete_tx(struct ieee80211_hw *hw,
 		return;
 	}
 
-	mt7925_abort_roc(mvif->phy, &mvif->bss_conf, false);
+	/* abort on the link the ROC was started on; mt792x_vif_to_link needs
+	 * the mt76 mutex, drop it before mt7925_abort_roc re-takes it
+	 */
+	mt792x_mutex_acquire(dev);
+	mconf = mt792x_vif_to_link(mvif, info->link_id);
+	mt792x_mutex_release(dev);
+
+	mt7925_abort_roc(mvif->phy, mconf, false);
 }
 
 static void mt7925_vif_cfg_changed(struct ieee80211_hw *hw,

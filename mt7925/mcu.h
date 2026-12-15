@@ -679,7 +679,9 @@ struct roc_acquire_tlv {
 	u8 reqtype;
 	__le32 maxinterval;
 	u8 dbdcband;
-	u8 rsv[3];
+	u8 func_mask;
+	u8 extra_info;
+	u8 rsv[1];
 } __packed;
 
 enum ENUM_CMD_TEST_CTRL_ACT {

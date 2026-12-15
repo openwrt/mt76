@@ -292,6 +292,7 @@ struct mt792x_vif {
 
 	struct mt792x_phy *phy;
 	bool roc_join_held; /* join ROC kept until the STA is authorized */
+	u8 roc_token; /* token of the last ROC this vif requested */
 	bool gtk_rekey_offload;
 	u16 valid_links;
 	u8 deflink_id;
@@ -361,6 +362,7 @@ struct mt792x_phy {
 	bool roc_notify; /* mac80211 expects the expiry of this ROC */
 	int roc_expiry_token; /* mac80211 ROC token still owed its expiry, or -1 */
 	u8 roc_bss_idx;
+	bool roc_is_mlo;
 };
 
 struct mt792x_irq_map {
