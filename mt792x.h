@@ -187,6 +187,7 @@ struct mt792x_sta {
 	u8 deflink_id;
 	u8 seclink_id;
 	bool deflink_idx_kept;
+	bool decap_offload; /* remembered, applied to links added later */
 
 	/* NAN peer schedule */
 	struct mt792x_sta_nan_sched nan_sched;

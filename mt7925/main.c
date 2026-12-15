@@ -1287,6 +1287,10 @@ static int mt7925_mac_link_sta_add(struct mt76_dev *mdev,
 	if (link_sta->sta->tdls)
 		set_bit(MT_WCID_FLAG_TDLS_PEER, &mlink->wcid.flags);
 
+	/* links added later inherit the sta decap offload setting */
+	if (msta->decap_offload)
+		set_bit(MT_WCID_FLAG_HDR_TRANS, &mlink->wcid.flags);
+
 	wcid = &mlink->wcid;
 	ewma_signal_init(&wcid->rssi);
 	rcu_assign_pointer(dev->mt76.wcid[wcid->idx], wcid);
@@ -2257,7 +2261,7 @@ static void mt7925_sta_set_decap_offload(struct ieee80211_hw *hw,
 	struct mt792x_sta *msta = (struct mt792x_sta *)sta->drv_priv;
 	struct mt792x_vif *mvif = (struct mt792x_vif *)vif->drv_priv;
 	struct mt792x_dev *dev = mt792x_hw_dev(hw);
-	unsigned long valid = mvif->valid_links;
+	unsigned long valid;
 	u8 i;
 
 	if (!msta->vif)
@@ -2265,7 +2269,11 @@ static void mt7925_sta_set_decap_offload(struct ieee80211_hw *hw,
 
 	mt792x_mutex_acquire(dev);
 
-	valid = ieee80211_vif_is_mld(vif) ? mvif->valid_links : BIT(0);
+	/* remember the setting, links added later inherit it */
+	msta->decap_offload = enabled;
+
+	/* only the links of the sta carry the flag */
+	valid = ieee80211_vif_is_mld(vif) ? msta->valid_links : BIT(0);
 
 	for_each_set_bit(i, &valid, IEEE80211_MLD_MAX_NUM_LINKS) {
 		struct mt792x_bss_conf *mconf;
