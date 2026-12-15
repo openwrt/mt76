@@ -319,6 +319,26 @@ void mt792x_mac_link_bss_remove(struct mt792x_dev *dev,
 }
 EXPORT_SYMBOL_GPL(mt792x_mac_link_bss_remove);
 
+int mt792x_mcu_set_dev_active(struct mt792x_dev *dev,
+			      struct ieee80211_bss_conf *link_conf,
+			      struct mt792x_bss_conf *mconf,
+			      struct mt76_wcid *wcid, bool enable)
+{
+	int ret;
+
+	/* skip a redundant command when already in the requested state */
+	if (mconf->dev_active == enable)
+		return 0;
+
+	ret = mt76_connac_mcu_uni_add_dev(&dev->mphy, link_conf,
+					  &mconf->mt76, wcid, enable);
+	if (!ret)
+		mconf->dev_active = enable;
+
+	return ret;
+}
+EXPORT_SYMBOL_GPL(mt792x_mcu_set_dev_active);
+
 void mt792x_remove_interface(struct ieee80211_hw *hw,
 			     struct ieee80211_vif *vif)
 {
