@@ -289,8 +289,7 @@ void __mt792x_mac_link_bss_remove(struct mt792x_dev *dev,
 	int idx = mlink->wcid.idx;
 
 	mt76_connac_free_pending_tx_skbs(&dev->pm, &mlink->wcid);
-	mt76_connac_mcu_uni_add_dev(&dev->mphy, link_conf, &mconf->mt76,
-				    &mlink->wcid, false);
+	mt792x_mcu_set_dev_active(dev, link_conf, mconf, &mlink->wcid, false);
 
 	rcu_assign_pointer(dev->mt76.wcid[idx], NULL);
 

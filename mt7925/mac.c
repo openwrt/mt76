@@ -1645,8 +1645,10 @@ mt7925_vif_connect_iter(void *priv, u8 *mac,
 		mconf = mt792x_vif_to_link(mvif, i);
 		mconf->absent = false;
 
-		mt76_connac_mcu_uni_add_dev(&dev->mphy, bss_conf, &mconf->mt76,
-					    &mvif->sta.deflink.wcid, true);
+		/* firmware was reset: force the DEV reactivation */
+		mconf->dev_active = false;
+		mt792x_mcu_set_dev_active(dev, bss_conf, mconf,
+					  &mvif->sta.deflink.wcid, true);
 		mt7925_mcu_set_tx(dev, bss_conf);
 	}
 

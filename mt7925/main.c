@@ -460,8 +460,8 @@ static int mt7925_mac_link_bss_add(struct mt792x_dev *dev,
 
 	rcu_assign_pointer(dev->mt76.wcid[idx], &mlink->wcid);
 
-	ret = mt76_connac_mcu_uni_add_dev(&dev->mphy, link_conf, &mconf->mt76,
-					  &mlink->wcid, true);
+	ret = mt792x_mcu_set_dev_active(dev, link_conf, mconf,
+					&mlink->wcid, true);
 	if (ret) {
 		if (mconf != &mvif->bss_conf)
 			mt7925_mac_link_bss_unwind(dev, mconf, mlink);
@@ -2932,17 +2932,15 @@ mt7927_reconfig_band(struct mt792x_dev *dev, struct ieee80211_vif *vif,
 	struct mt792x_link_sta *mlink = &mvif->sta.deflink;
 	int ret;
 
-	ret = mt76_connac_mcu_uni_add_dev(&dev->mphy, link_conf,
-					  &mconf->mt76, &mlink->wcid,
-					  false);
+	ret = mt792x_mcu_set_dev_active(dev, link_conf, mconf,
+					&mlink->wcid, false);
 	if (ret)
 		return ret;
 
 	mconf->mt76.band_idx = band_idx;
 
-	return mt76_connac_mcu_uni_add_dev(&dev->mphy, link_conf,
-					   &mconf->mt76, &mlink->wcid,
-					   true);
+	return mt792x_mcu_set_dev_active(dev, link_conf, mconf,
+					 &mlink->wcid, true);
 }
 
 static int mt7925_assign_vif_chanctx(struct ieee80211_hw *hw,
