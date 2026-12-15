@@ -95,6 +95,9 @@ enum mt792x_chip_cap {
 #define MT792x_SDIO_HDR_TX_BYTES	GENMASK(15, 0)
 #define MT792x_SDIO_HDR_PKT_TYPE	GENMASK(17, 16)
 
+/* no OM remap */
+#define MT792x_OM_REMAP_IDX_NONE	0xff
+
 struct mt792x_vif;
 struct mt792x_sta;
 
@@ -207,6 +210,8 @@ struct mt792x_bss_conf {
 	bool dev_active;
 
 	bool absent;
+	/* TX OM remap index, MT792x_OM_REMAP_IDX_NONE if none */
+	u8 om_remap_idx;
 
 	/* For group-addressed frames that are sent outside a TXQ */
 	struct mt792x_link_sta bmc;

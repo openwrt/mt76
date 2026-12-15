@@ -873,7 +873,9 @@ mt7925_mac_write_txwi(struct mt76_dev *dev, __le32 *txwi,
 				    BSS_CHANGED_BEACON_ENABLED));
 	bool inband_disc = !!(changed & (BSS_CHANGED_UNSOL_BCAST_PROBE_RESP |
 					 BSS_CHANGED_FILS_DISCOVERY));
+	u8 om_remap_idx = MT792x_OM_REMAP_IDX_NONE;
 	struct mt792x_bss_conf *mconf;
+	u32 om_map = 0;
 
 	mconf = vif ? mt792x_vif_to_link_rcu((struct mt792x_vif *)vif->drv_priv,
 					     wcid->link_id) : NULL;
@@ -883,6 +885,17 @@ mt7925_mac_write_txwi(struct mt76_dev *dev, __le32 *txwi,
 		omac_idx = mvif->omac_idx;
 		wmm_idx = mvif->wmm_idx;
 		band_idx = mvif->band_idx;
+		om_remap_idx = READ_ONCE(mconf->om_remap_idx);
+	}
+
+	/* hybrid MLO: send every link under the primary OMAC via the OM remap
+	 * table
+	 */
+	if (om_remap_idx != MT792x_OM_REMAP_IDX_NONE) {
+		omac_idx = om_remap_idx;
+		/* OM_MAP is BIT(8) on MT7927, BIT(9) on the others */
+		om_map = is_mt7925(dev) || is_mt7928(dev) ?
+			 MT_TXD2_OWN_MAC_MAP_V2 : MT_TXD2_OWN_MAC_MAP;
 	}
 
 	if (inband_disc) {
@@ -917,7 +930,7 @@ mt7925_mac_write_txwi(struct mt76_dev *dev, __le32 *txwi,
 		val |= FIELD_PREP(MT_TXD1_TGID, band_idx);
 
 	txwi[1] = cpu_to_le32(val);
-	txwi[2] = 0;
+	txwi[2] = cpu_to_le32(om_map);
 
 	val = FIELD_PREP(MT_TXD3_REM_TX_COUNT, 15);
 
