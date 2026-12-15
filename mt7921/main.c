@@ -1108,9 +1108,10 @@ void mt7921_scan_work(struct work_struct *work)
 		} else if (rxd->eid == MCU_EVENT_SCAN_DONE) {
 			struct mt76_connac_hw_scan_done *event = NULL;
 
-			skb_pull(skb, sizeof(*rxd));
-			event = (struct mt76_connac_hw_scan_done *)skb->data;
-			mt7921_regd_change(phy, event->alpha2);
+			event = skb_pull(skb, sizeof(*rxd));
+			if (event &&
+			    skb->len >= offsetofend(typeof(*event), alpha2))
+				mt7921_regd_change(phy, event->alpha2);
 		}
 
 		if (test_and_clear_bit(MT76_HW_SCANNING,
