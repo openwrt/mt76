@@ -1245,24 +1245,18 @@ static void mt7925_mac_link_sta_free_wcid(struct mt76_dev *mdev,
 		mt76_wcid_mask_clear(mdev->wcid_mask, wcid->idx);
 }
 
-static int mt7925_mac_link_sta_add(struct mt76_dev *mdev,
-				   struct ieee80211_vif *vif,
-				   struct ieee80211_link_sta *link_sta,
-				   struct mt792x_link_sta *mlink)
+/* Allocate and publish the wcid only; no MCU command is sent.
+ * Nothing is published when it fails.
+ */
+static int mt7925_mac_link_sta_alloc(struct mt76_dev *mdev,
+				     struct ieee80211_vif *vif,
+				     struct ieee80211_link_sta *link_sta,
+				     struct mt792x_link_sta *mlink)
 {
+	struct mt792x_sta *msta = (struct mt792x_sta *)link_sta->sta->drv_priv;
 	struct mt792x_dev *dev = container_of(mdev, struct mt792x_dev, mt76);
-	struct mt792x_vif *mvif = (struct mt792x_vif *)vif->drv_priv;
-	struct ieee80211_bss_conf *link_conf;
-	struct mt792x_bss_conf *mconf;
-	u8 link_id = link_sta->link_id;
-	bool wcid_published = false;
-	bool is_secondary_link_sta;
-	struct mt792x_sta *msta;
-	struct mt76_wcid *wcid;
-	bool pm_woken = false;
-	int ret, idx;
-
-	msta = (struct mt792x_sta *)link_sta->sta->drv_priv;
+	struct mt76_wcid *wcid = &mlink->wcid;
+	int idx;
 
 	if (WARN_ON_ONCE(!mlink))
 		return -EINVAL;
@@ -1274,7 +1268,6 @@ static int mt7925_mac_link_sta_add(struct mt76_dev *mdev,
 	if (idx < 0)
 		return -ENOSPC;
 
-	mconf = mt792x_vif_to_link(mvif, link_id);
 	mt76_wcid_init(&mlink->wcid, 0);
 	mlink->wcid.sta = 1;
 	mlink->wcid.idx = idx;
@@ -1291,25 +1284,44 @@ static int mt7925_mac_link_sta_add(struct mt76_dev *mdev,
 	if (msta->decap_offload)
 		set_bit(MT_WCID_FLAG_HDR_TRANS, &mlink->wcid.flags);
 
-	wcid = &mlink->wcid;
 	ewma_signal_init(&wcid->rssi);
 	rcu_assign_pointer(dev->mt76.wcid[wcid->idx], wcid);
-	wcid_published = true;
 	ewma_avg_signal_init(&mlink->avg_ack_signal);
 	memset(mlink->airtime_ac, 0,
 	       sizeof(msta->deflink.airtime_ac));
 
+	return 0;
+}
+
+/* Program BSS_INFO and the STATE_NONE STA_REC of one link. The wcid must
+ * already be allocated and published by mt7925_mac_link_sta_alloc().
+ * On failure the caller unwinds the published state.
+ */
+static int mt7925_mac_link_sta_add(struct mt76_dev *mdev,
+				   struct ieee80211_vif *vif,
+				   struct ieee80211_link_sta *link_sta,
+				   struct mt792x_link_sta *mlink)
+{
+	struct mt792x_sta *msta = (struct mt792x_sta *)link_sta->sta->drv_priv;
+	struct mt792x_dev *dev = container_of(mdev, struct mt792x_dev, mt76);
+	struct mt792x_vif *mvif = (struct mt792x_vif *)vif->drv_priv;
+	struct ieee80211_bss_conf *link_conf;
+	u8 link_id = link_sta->link_id;
+	struct mt792x_bss_conf *mconf;
+	bool pm_woken = false;
+	int ret;
+
+	mconf = mt792x_vif_to_link(mvif, link_id);
+
 	ret = mt76_connac_pm_wake(&dev->mphy, &dev->pm);
 	if (ret)
-		goto out_wcid;
+		return ret;
 	pm_woken = true;
 
-	mt7925_mac_wtbl_update(dev, idx,
+	mt7925_mac_wtbl_update(dev, mlink->wcid.idx,
 			       MT_WTBL_UPDATE_ADM_COUNT_CLEAR);
 
 	link_conf = mt792x_vif_to_bss_conf(vif, link_id);
-	is_secondary_link_sta = ieee80211_vif_is_mld(vif) &&
-				msta->deflink_id != IEEE80211_LINK_UNSPECIFIED;
 
 	/* NAN_DATA (NDI) peers skip association - fill link_sta caps
 	 * from sband and push BSS_INFO with correct phymode + RLM.
@@ -1335,41 +1347,17 @@ static int mt7925_mac_link_sta_add(struct mt76_dev *mdev,
 						  link_conf, link_sta,
 						  mconf->mt76.bmc_wcid ?: mlink_bc->wcid.idx,
 						  mlink->wcid.idx,
-						  is_secondary_link_sta);
+						  ieee80211_vif_is_mld(vif) &&
+						  link_id != msta->deflink_id);
 		if (ret)
 			goto out_pm;
 	}
 
-	if (!is_secondary_link_sta) {
-		ret = mt7925_mcu_sta_update(dev, link_sta, vif,
-					    mlink, true,
-					    MT76_STA_INFO_STATE_NONE, NULL);
-		if (ret)
-			goto out_pm;
-	} else {
-		struct ieee80211_link_sta *pri_link_sta;
-		struct mt792x_link_sta *pri_mlink;
-
-		pri_link_sta = mt792x_sta_to_link_sta(vif, link_sta->sta,
-						      msta->deflink_id);
-		pri_mlink = mt792x_sta_to_link(msta, msta->deflink_id);
-		if (WARN_ON_ONCE(!pri_link_sta || !pri_mlink)) {
-			ret = -EINVAL;
-			goto out_pm;
-		}
-
-		ret = mt7925_mcu_sta_update(dev, pri_link_sta, vif,
-					    pri_mlink, true,
-					    MT76_STA_INFO_STATE_ASSOC, mlink);
-		if (ret)
-			goto out_pm;
-
-		ret = mt7925_mcu_sta_update(dev, link_sta, vif,
-					    mlink, true,
-					    MT76_STA_INFO_STATE_ASSOC, mlink);
-		if (ret)
-			goto out_pm;
-	}
+	/* Raise this link's STA_REC to STATE_NONE, after its BSS_INFO. */
+	ret = mt7925_mcu_sta_update(dev, link_sta, vif, mlink, true,
+				    MT76_STA_INFO_STATE_NONE, NULL);
+	if (ret)
+		goto out_pm;
 
 	if (vif->type == NL80211_IFTYPE_NAN || vif->type == NL80211_IFTYPE_NAN_DATA)
 		mt7925_nan_sta_wcids_init(msta);
@@ -1381,9 +1369,6 @@ static int mt7925_mac_link_sta_add(struct mt76_dev *mdev,
 out_pm:
 	if (pm_woken)
 		mt76_connac_power_save_sched(&dev->mphy, &dev->pm);
-out_wcid:
-	if (wcid_published)
-		mt7925_mac_link_sta_free_wcid(mdev, msta, mlink);
 	return ret;
 }
 
@@ -1422,6 +1407,35 @@ mt7925_mac_sta_unwind_links_host(struct mt792x_dev *dev,
 	}
 }
 
+/* A secondary link joins the MLD: raise the primary and the new link to
+ * STATE_ASSOC, primary first.
+ */
+static int
+mt7925_mac_sec_link_sta_assoc(struct mt792x_dev *dev,
+			      struct ieee80211_vif *vif,
+			      struct ieee80211_sta *sta,
+			      struct ieee80211_link_sta *link_sta,
+			      struct mt792x_link_sta *mlink)
+{
+	struct mt792x_sta *msta = (struct mt792x_sta *)sta->drv_priv;
+	struct ieee80211_link_sta *pri_link_sta;
+	struct mt792x_link_sta *pri_mlink;
+	int ret;
+
+	pri_link_sta = mt792x_sta_to_link_sta(vif, sta, msta->deflink_id);
+	pri_mlink = mt792x_sta_to_link(msta, msta->deflink_id);
+	if (WARN_ON_ONCE(!pri_link_sta || !pri_mlink))
+		return -EINVAL;
+
+	ret = mt7925_mcu_sta_update(dev, pri_link_sta, vif, pri_mlink, true,
+				    MT76_STA_INFO_STATE_ASSOC, mlink);
+	if (ret)
+		return ret;
+
+	return mt7925_mcu_sta_update(dev, link_sta, vif, mlink, true,
+				     MT76_STA_INFO_STATE_ASSOC, mlink);
+}
+
 static int
 mt7925_mac_sta_add_links(struct mt792x_dev *dev, struct ieee80211_vif *vif,
 			 struct ieee80211_sta *sta, unsigned long new_links)
@@ -1451,22 +1465,31 @@ mt7925_mac_sta_add_links(struct mt792x_dev *dev, struct ieee80211_vif *vif,
 		mlink->wcid.def_wcid = &msta->deflink.wcid;
 
 		link_sta = mt792x_sta_to_link_sta(vif, sta, link_id);
-		err = mt7925_mac_link_sta_add(&dev->mt76, vif, link_sta, mlink);
+		err = mt7925_mac_link_sta_alloc(&dev->mt76, vif, link_sta,
+						mlink);
 		if (err) {
 			if (!is_deflink)
-				kfree_rcu(mlink, rcu_head);
+				kfree(mlink);
 			break;
 		}
 
+		rcu_assign_pointer(msta->link[link_id], mlink);
+		msta->valid_links |= BIT(link_id);
 		if (is_deflink) {
 			msta->deflink_id = link_id;
 			mt76_sta_txq_wcid_set(sta, mlink->wcid.idx);
 		}
 
-		rcu_assign_pointer(msta->link[link_id], mlink);
-		msta->valid_links |= BIT(link_id);
-
+		/* published into msta->link[]; let the unwind path free it */
 		added_links |= BIT(link_id);
+
+		err = mt7925_mac_link_sta_add(&dev->mt76, vif, link_sta,
+					      mlink);
+		if (!err && !is_deflink)
+			err = mt7925_mac_sec_link_sta_assoc(dev, vif, sta,
+							    link_sta, mlink);
+		if (err)
+			break;
 	}
 
 	if (err && added_links)
@@ -1496,8 +1519,15 @@ int mt7925_mac_sta_add(struct mt76_dev *mdev, struct ieee80211_vif *vif,
 
 		err = mt7925_mac_sta_add_links(dev, vif, sta, sta->valid_links);
 	} else {
-		err = mt7925_mac_link_sta_add(mdev, vif, &sta->deflink,
-					      &msta->deflink);
+		err = mt7925_mac_link_sta_alloc(mdev, vif, &sta->deflink,
+						&msta->deflink);
+		if (!err) {
+			err = mt7925_mac_link_sta_add(mdev, vif, &sta->deflink,
+						      &msta->deflink);
+			if (err)
+				mt7925_mac_link_sta_free_wcid(mdev, msta,
+							      &msta->deflink);
+		}
 	}
 
 	return err;
