@@ -2627,7 +2627,7 @@ mt7925_mcu_sta_eht_mld_tlv(struct sk_buff *skb,
 		  (ext_capa->eml_capabilities & (IEEE80211_EML_CAP_EML_PADDING_DELAY |
 						IEEE80211_EML_CAP_EML_TRANSITION_DELAY));
 
-	if (eml_cap & IEEE80211_EML_CAP_EMLSR_SUPP) {
+	if (mt7925_mlo_is_emlsr(mvif->phy, vif)) {
 		eht_mld->eml_cap[0] = u16_get_bits(eml_cap, GENMASK(7, 0));
 		eht_mld->eml_cap[1] = u16_get_bits(eml_cap, GENMASK(15, 8));
 	} else {
@@ -2639,86 +2639,77 @@ static void
 mt7925_mcu_sta_mld_tlv(struct sk_buff *skb,
 		       struct ieee80211_vif *vif,
 		       struct ieee80211_sta *sta,
-		       struct mt792x_bss_conf *mconf,
 		       struct mt792x_link_sta *mlink,
 		       struct mt792x_link_sta *pending)
 {
 	struct mt792x_vif *mvif = (struct mt792x_vif *)vif->drv_priv;
 	struct mt792x_sta *msta = (struct mt792x_sta *)sta->drv_priv;
-	struct mt792x_link_sta *mlink_pri = NULL;
-	struct mt792x_bss_conf *mconf_pri = NULL;
 	struct mt792x_dev *dev = mvif->phy->dev;
-	unsigned long valid = msta->valid_links;
+	unsigned long valid = mvif->valid_links;
+	struct mt792x_link_sta *pri_mlink;
+	struct mt792x_bss_conf *mconf;
+	unsigned int link_id, cnt = 0;
 	struct sta_rec_mld *mld;
-	unsigned int link_id;
 	struct tlv *tlv;
-	u8 max_links;
-	u8 cnt = 0;
-
-	if (msta->deflink_id != IEEE80211_LINK_UNSPECIFIED) {
-		mlink_pri = mt792x_sta_to_link(msta, msta->deflink_id);
-		mconf_pri = mt792x_vif_to_link(mvif, msta->deflink_id);
-	}
-
-	/* If caller is operating on deflink, reuse its mconf as primary. */
-	if (!mlink_pri && mlink == &msta->deflink) {
-		mlink_pri = mlink;
-		mconf_pri = mconf;
-	}
-
-	if (!mlink_pri) {
-		dev_warn_ratelimited(dev->mt76.dev,
-				     "mt7925: MLD_TLV_LINK skip (no primary mconf) sta=%pM\n",
-			sta->addr);
-		return;
-	}
 
 	tlv = mt76_connac_mcu_add_tlv(skb, STA_REC_MLD, sizeof(*mld));
 	mld = (struct sta_rec_mld *)tlv;
 	memcpy(mld->mac_addr, sta->addr, ETH_ALEN);
 
-	mld->primary_id = cpu_to_le16(mlink_pri->wcid.idx);
-	mld->wlan_id = cpu_to_le16(mlink_pri->wcid.idx);
+	/* primary_id is the wcid of the primary link; the link being added is
+	 * not in msta->link[] yet.
+	 */
+	pri_mlink = (mlink && mlink->wcid.link_id == msta->deflink_id) ?
+		    mlink : mt792x_sta_to_link(msta, msta->deflink_id);
+	if (!pri_mlink && pending && pending->wcid.link_id == msta->deflink_id)
+		pri_mlink = pending;
+	if (!pri_mlink)
+		pri_mlink = &msta->deflink;
 
-	/* Always encode primary link first. */
-	mld->link[cnt].wlan_id = cpu_to_le16(mlink_pri->wcid.idx);
-	mld->link[cnt++].bss_idx = mconf_pri->mt76.idx;
+	mld->primary_id = cpu_to_le16(pri_mlink->wcid.idx);
+	/* secondary defaults to primary for a single link */
+	mld->secondary_id = cpu_to_le16(pri_mlink->wcid.idx);
+	mld->wlan_id = cpu_to_le16(pri_mlink->wcid.idx);
 
-	max_links = ARRAY_SIZE(mld->link);
+	/* Describe every link, primary first; firmware ignores an MLD TLV
+	 * with link_num == 1.
+	 */
+	mconf = mt792x_vif_to_link(mvif, msta->deflink_id);
+	mld->link[cnt].wlan_id = cpu_to_le16(pri_mlink->wcid.idx);
+	mld->link[cnt++].bss_idx = mconf->mt76.idx;
 
-	/* A link being added is not set in msta->valid_links yet */
-	if (pending && pending != mlink_pri)
-		valid |= BIT(pending->wcid.link_id);
-
+	/* mt7925_mac_sta_deflink_move() prefers the secondary link */
 	msta->seclink_id = IEEE80211_LINK_UNSPECIFIED;
 	for_each_set_bit(link_id, &valid, IEEE80211_MLD_MAX_NUM_LINKS) {
-		struct mt792x_link_sta *mlink_sec;
-		struct mt792x_bss_conf *mconf_sec;
+		struct mt792x_link_sta *mlink_i;
 
-		if (cnt == max_links)
+		if (cnt == ARRAY_SIZE(mld->link))
 			break;
 
 		if (link_id == msta->deflink_id)
 			continue;
 
-		mlink_sec = mt792x_sta_to_link(msta, link_id);
-		if (!mlink_sec && pending && link_id == pending->wcid.link_id)
-			mlink_sec = pending;
-		if (!mlink_sec || mlink_sec == mlink_pri)
+		/* the link being added is not in msta->link[] yet, the
+		 * caller passes it in as mlink or pending
+		 */
+		mlink_i = (mlink && mlink->wcid.link_id == link_id) ?
+			  mlink : mt792x_sta_to_link(msta, link_id);
+		if (!mlink_i && pending && pending->wcid.link_id == link_id)
+			mlink_i = pending;
+		if (!mlink_i || mlink_i == pri_mlink)
 			continue;
 
-		mconf_sec = rcu_dereference_protected(mvif->link_conf[link_id],
-						      lockdep_is_held(&dev->mt76.mutex));
-		if (!mconf_sec)
+		mconf = mt76_dereference(mvif->link_conf[link_id], &dev->mt76);
+		if (!mconf)
 			continue;
 
 		if (cnt == 1) {
-			mld->secondary_id = cpu_to_le16(mlink_sec->wcid.idx);
+			mld->secondary_id = cpu_to_le16(mlink_i->wcid.idx);
 			msta->seclink_id = link_id;
 		}
 
-		mld->link[cnt].wlan_id = cpu_to_le16(mlink_sec->wcid.idx);
-		mld->link[cnt++].bss_idx = mconf_sec->mt76.idx;
+		mld->link[cnt].wlan_id = cpu_to_le16(mlink_i->wcid.idx);
+		mld->link[cnt++].bss_idx = mconf->mt76.idx;
 	}
 
 	mld->link_num = cnt;
@@ -2780,10 +2771,12 @@ mt7925_mcu_sta_cmd(struct mt76_phy *phy,
 					    info->vif, info->rcpi,
 					    info->state);
 
-		if (info->state != MT76_STA_INFO_STATE_NONE) {
+		/* A non-MLD vif needs no MLD TLVs */
+		if (info->state != MT76_STA_INFO_STATE_NONE &&
+		    ieee80211_vif_is_mld(info->vif)) {
 			mt7925_mcu_sta_mld_tlv(skb, info->vif,
-					       info->link_sta->sta,
-					       mconf, mlink, pending);
+					       info->link_sta->sta, mlink,
+					       pending);
 
 			mt7925_mcu_sta_eht_mld_tlv(skb, info->vif, info->link_sta->sta);
 		}
@@ -3522,8 +3515,10 @@ mt7925_mcu_bss_mld_tlv(struct sk_buff *skb,
 	mld->own_mld_id = mconf->mt76.idx + 32;
 	mld->remap_idx = 0xff;
 
-	if ((phy->chip_cap & BIT_ULL(MT792x_CHIP_CAP_MLO_EML_EN)) &&
-	    (vif->cfg.eml_cap & IEEE80211_EML_CAP_EMLSR_SUPP))
+	/* single active link, STR is not supported */
+	mld->max_link_num = 0;
+
+	if (mt7925_mlo_is_emlsr(phy, vif))
 		mld->eml_enable = mt7925_emlsr_oui_allowed(phy, link_conf);
 	else
 		mld->eml_enable = 0;

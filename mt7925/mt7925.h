@@ -305,6 +305,17 @@ mt7925_mlo_is_3_links_hybrid(struct mt792x_phy *phy, u16 links)
 	       hweight16(links) >= 3;
 }
 
+/* EMLSR runs on two links with an EMLSR capable AP */
+static inline bool
+mt7925_mlo_is_emlsr(struct mt792x_phy *phy, struct ieee80211_vif *vif)
+{
+	struct mt792x_vif *mvif = (struct mt792x_vif *)vif->drv_priv;
+
+	return (phy->chip_cap & BIT_ULL(MT792x_CHIP_CAP_MLO_EML_EN)) &&
+	       (vif->cfg.eml_cap & IEEE80211_EML_CAP_EMLSR_SUPP) &&
+	       hweight16(mvif->valid_links) < 3;
+}
+
 extern const struct ieee80211_ops mt7925_ops;
 
 int __mt7925_start(struct mt792x_phy *phy);
