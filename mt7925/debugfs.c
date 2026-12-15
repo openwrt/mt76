@@ -340,6 +340,44 @@ mt7925_vefuse_read(struct seq_file *s, void *data)
 	return 0;
 }
 
+/* Override the hybrid-MLO link plan of the firmware, for validation:
+ * echo <manual>-<obss>-<bt>-<plan>-<obss%>-<bt%> > hm_alg_ctrl
+ * <manual> is 0 or 1, <obss%> and <bt%> are percentages.
+ */
+static ssize_t
+mt7925_hm_alg_ctrl_set(struct file *file, const char __user *user_buf,
+		       size_t count, loff_t *ppos)
+{
+	struct mt792x_dev *dev = file->private_data;
+	struct mt7925_hybrid_mlo_ctrl ctrl = {};
+	char buf[32];
+	int ret;
+
+	if (count >= sizeof(buf))
+		return -EINVAL;
+	if (copy_from_user(buf, user_buf, count))
+		return -EFAULT;
+	buf[count] = '\0';
+
+	if (sscanf(buf, "%hhu-%hhu-%hhu-%hhu-%hhu-%hhu",
+		   &ctrl.manual_mode_en, &ctrl.force_obss, &ctrl.force_bt,
+		   &ctrl.force_plan, &ctrl.obss_time_pct, &ctrl.bt_pct) != 6)
+		return -EINVAL;
+
+	mt792x_mutex_acquire(dev);
+	ret = mt7925_mcu_set_hybrid_mlo_ctrl(dev, &ctrl);
+	mt792x_mutex_release(dev);
+
+	return ret ? ret : count;
+}
+
+static const struct file_operations fops_hm_alg_ctrl = {
+	.write = mt7925_hm_alg_ctrl_set,
+	.open = simple_open,
+	.owner = THIS_MODULE,
+	.llseek = default_llseek,
+};
+
 int mt7925_init_debugfs(struct mt792x_dev *dev)
 {
 	struct dentry *dir;
@@ -373,6 +411,9 @@ int mt7925_init_debugfs(struct mt792x_dev *dev)
 	debugfs_create_devm_seqfile(dev->mt76.dev, "runtime_pm_stats", dir,
 				    mt792x_pm_stats);
 	debugfs_create_file("deep-sleep", 0600, dir, dev, &fops_ds);
+	if (dev->phy.chip_cap & BIT_ULL(MT792x_CHIP_CAP_MLO_HYBRID_EN))
+		debugfs_create_file("hm_alg_ctrl", 0200, dir, dev,
+				    &fops_hm_alg_ctrl);
 
 	/* PERF_IND is supported on MT7928 PCIe version */
 	if (mt76_is_mmio(&dev->mt76) && is_mt7928(&dev->mt76)) {

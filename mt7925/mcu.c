@@ -142,7 +142,8 @@ int mt7925_mcu_parse_response(struct mt76_dev *mdev, int cmd,
 		   cmd == MCU_UNI_CMD(STA_REC_UPDATE) ||
 		   cmd == MCU_UNI_CMD(OFFLOAD) ||
 		   cmd == MCU_UNI_CMD(SUSPEND) ||
-		   cmd == MCU_UNI_CMD(NAN)) {
+		   cmd == MCU_UNI_CMD(NAN) ||
+		   cmd == MCU_UNI_CMD(HYBRID_MLO)) {
 		struct mt7925_mcu_uni_event *event;
 
 		if (skb->len < sizeof(*rxd) + sizeof(*event))
@@ -4911,4 +4912,22 @@ int mt7925_mcu_set_rssimonitor(struct mt792x_dev *dev, struct ieee80211_vif *vif
 
 	return mt76_mcu_send_msg(&dev->mt76, MCU_UNI_CMD(RSSI_MONITOR), &req,
 				 sizeof(req), false);
+}
+
+int mt7925_mcu_set_hybrid_mlo_ctrl(struct mt792x_dev *dev,
+				   const struct mt7925_hybrid_mlo_ctrl *ctrl)
+{
+	struct {
+		u8 rsv[4];
+		__le16 tag;
+		__le16 len;
+		struct mt7925_hybrid_mlo_ctrl ctrl;
+	} __packed req = {
+		.tag = cpu_to_le16(UNI_CMD_HYBRID_MLO_ALG_CTRL),
+		.len = cpu_to_le16(sizeof(req) - offsetof(typeof(req), tag)),
+		.ctrl = *ctrl,
+	};
+
+	return mt76_mcu_send_msg(&dev->mt76, MCU_UNI_CMD(HYBRID_MLO), &req,
+				 sizeof(req), true);
 }

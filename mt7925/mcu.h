@@ -815,4 +815,21 @@ int mt7925_mcu_update_arp_filter(struct mt76_dev *dev,
 int
 mt7925_mcu_uni_bss_bcnft(struct mt792x_dev *dev,
 			 struct ieee80211_bss_conf *link_conf, bool enable);
+/* Override of the firmware hybrid-MLO link plan, for validation */
+enum {
+	UNI_CMD_HYBRID_MLO_ALG_CTRL = 0,
+};
+
+struct mt7925_hybrid_mlo_ctrl {
+	u8 manual_mode_en;
+	u8 force_obss;
+	u8 force_bt;
+	u8 force_plan;
+	u8 obss_time_pct;
+	u8 bt_pct;
+	u8 rsv[6];
+} __packed;
+
+int mt7925_mcu_set_hybrid_mlo_ctrl(struct mt792x_dev *dev,
+				   const struct mt7925_hybrid_mlo_ctrl *ctrl);
 #endif
