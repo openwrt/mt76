@@ -312,6 +312,12 @@ struct mt792x_vif {
 	struct mt76_wcid nan_dw_wcid;
 };
 
+/* Bands the firmware forbids as the hybrid-MLO 3rd (virtual) link.
+ * 6 GHz is never restricted, so it has no bit here.
+ */
+#define MT792x_THIRD_LINK_LIMIT_2G	BIT(0)
+#define MT792x_THIRD_LINK_LIMIT_5G	BIT(1)
+
 struct mt792x_phy {
 	struct mt76_phy *mt76;
 	struct mt792x_dev *dev;
@@ -343,6 +349,8 @@ struct mt792x_phy {
 	void *clc[MT792x_CLC_MAX_NUM];
 	u64 chip_cap;
 	u16 eml_cap;
+	/* bands not allowed as the 3rd link */
+	u8 mlo_third_link_band_limit;
 
 	struct work_struct roc_work;
 	struct timer_list roc_timer;
