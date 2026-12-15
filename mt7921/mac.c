@@ -504,8 +504,13 @@ static void mt7921_mac_tx_free(struct mt792x_dev *dev, void *data, int len)
 		return;
 
 	for (i = 0; i < count; i++) {
-		u32 msdu, info = le32_to_cpu(tx_info[i]);
+		u32 msdu, info;
 		u8 stat;
+
+		if (WARN_ON_ONCE((void *)&tx_info[i + 1] > end))
+			break;
+
+		info = le32_to_cpu(tx_info[i]);
 
 		/* 1'b1: new wcid pair.
 		 * 1'b0: msdu_id with the same 'wcid pair' as above.
