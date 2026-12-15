@@ -2263,18 +2263,45 @@ mt7925_mcu_sta_amsdu_tlv(struct sk_buff *skb,
 	}
 }
 
+/* Convert the basic rates of a BSS, indexes into the mac80211 rate table of
+ * the band, to the firmware rate set. fw_rates[] lists the rates of the
+ * firmware rate set bits in order, in units of 100 kbps.
+ */
+static u16
+mt7925_mcu_basic_rate_set(struct ieee80211_supported_band *sband,
+			  u32 basic_rates)
+{
+	static const u16 fw_rates[] = {
+		10, 20, 55, 110, 220, 330,		/* CCK */
+		60, 90, 120, 180, 240, 360, 480, 540,	/* OFDM */
+	};
+	unsigned long basic = basic_rates;
+	u16 rate_set = 0;
+	int i, j;
+
+	for_each_set_bit(i, &basic, sband->n_bitrates)
+		for (j = 0; j < ARRAY_SIZE(fw_rates); j++)
+			if (sband->bitrates[i].bitrate == fw_rates[j])
+				rate_set |= BIT(j);
+
+	return rate_set;
+}
+
 static void
 mt7925_mcu_sta_phy_tlv(struct sk_buff *skb,
 		       struct ieee80211_vif *vif,
 		       struct ieee80211_link_sta *link_sta)
 {
 	struct mt792x_vif *mvif = (struct mt792x_vif *)vif->drv_priv;
+	struct wiphy *wiphy = mvif->phy->mt76->hw->wiphy;
 	struct ieee80211_bss_conf *link_conf;
 	struct cfg80211_chan_def *chandef;
 	struct mt792x_bss_conf *mconf;
 	struct sta_rec_phy *phy;
+	enum nl80211_band band;
 	struct tlv *tlv;
 	u8 af = 0, mm = 0;
+	u16 basic_rate;
 
 	link_conf = mt792x_vif_to_bss_conf(vif, link_sta->link_id);
 	mconf = mt792x_vif_to_link(mvif, link_sta->link_id);
@@ -2295,7 +2322,18 @@ mt7925_mcu_sta_phy_tlv(struct sk_buff *skb,
 							    link_sta);
 	}
 
-	phy->basic_rate = cpu_to_le16((u16)link_conf->basic_rates);
+	/* A NAN vif has no channel or BSS basic rates; its basic rates are set
+	 * by mt7925_nan_update_phy_setting(), so leave the field at 0 here.
+	 */
+	if (!mt7925_vif_is_nan(vif)) {
+		band = chandef->chan->band;
+		basic_rate = mt7925_mcu_basic_rate_set(wiphy->bands[band],
+						       link_conf->basic_rates);
+		if (!basic_rate)
+			basic_rate = band == NL80211_BAND_2GHZ ?
+				     HR_DSSS_ERP_BASIC_RATE : OFDM_BASIC_RATE;
+		phy->basic_rate = cpu_to_le16(basic_rate);
+	}
 	if (link_sta->ht_cap.ht_supported) {
 		af = link_sta->ht_cap.ampdu_factor;
 		mm = link_sta->ht_cap.ampdu_density;
