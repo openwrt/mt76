@@ -2638,9 +2638,7 @@ mt7925_mcu_sta_eht_mld_tlv(struct sk_buff *skb,
 static void
 mt7925_mcu_sta_mld_tlv(struct sk_buff *skb,
 		       struct ieee80211_vif *vif,
-		       struct ieee80211_sta *sta,
-		       struct mt792x_link_sta *mlink,
-		       struct mt792x_link_sta *pending)
+		       struct ieee80211_sta *sta)
 {
 	struct mt792x_vif *mvif = (struct mt792x_vif *)vif->drv_priv;
 	struct mt792x_sta *msta = (struct mt792x_sta *)sta->drv_priv;
@@ -2656,13 +2654,8 @@ mt7925_mcu_sta_mld_tlv(struct sk_buff *skb,
 	mld = (struct sta_rec_mld *)tlv;
 	memcpy(mld->mac_addr, sta->addr, ETH_ALEN);
 
-	/* primary_id is the wcid of the primary link; the link being added is
-	 * not in msta->link[] yet.
-	 */
-	pri_mlink = (mlink && mlink->wcid.link_id == msta->deflink_id) ?
-		    mlink : mt792x_sta_to_link(msta, msta->deflink_id);
-	if (!pri_mlink && pending && pending->wcid.link_id == msta->deflink_id)
-		pri_mlink = pending;
+	/* primary_id is the wcid of the primary link */
+	pri_mlink = mt792x_sta_to_link(msta, msta->deflink_id);
 	if (!pri_mlink)
 		pri_mlink = &msta->deflink;
 
@@ -2689,13 +2682,7 @@ mt7925_mcu_sta_mld_tlv(struct sk_buff *skb,
 		if (link_id == msta->deflink_id)
 			continue;
 
-		/* the link being added is not in msta->link[] yet, the
-		 * caller passes it in as mlink or pending
-		 */
-		mlink_i = (mlink && mlink->wcid.link_id == link_id) ?
-			  mlink : mt792x_sta_to_link(msta, link_id);
-		if (!mlink_i && pending && pending->wcid.link_id == link_id)
-			mlink_i = pending;
+		mlink_i = mt792x_sta_to_link(msta, link_id);
 		if (!mlink_i || mlink_i == pri_mlink)
 			continue;
 
@@ -2728,8 +2715,7 @@ mt7925_mcu_sta_remove_tlv(struct sk_buff *skb)
 
 static int
 mt7925_mcu_sta_cmd(struct mt76_phy *phy,
-		   struct mt76_sta_cmd_info *info,
-		   struct mt792x_link_sta *pending)
+		   struct mt76_sta_cmd_info *info)
 {
 	struct mt792x_vif *mvif = (struct mt792x_vif *)info->vif->drv_priv;
 	struct ieee80211_bss_conf *link_conf;
@@ -2775,8 +2761,7 @@ mt7925_mcu_sta_cmd(struct mt76_phy *phy,
 		if (info->state != MT76_STA_INFO_STATE_NONE &&
 		    ieee80211_vif_is_mld(info->vif)) {
 			mt7925_mcu_sta_mld_tlv(skb, info->vif,
-					       info->link_sta->sta, mlink,
-					       pending);
+					       info->link_sta->sta);
 
 			mt7925_mcu_sta_eht_mld_tlv(skb, info->vif, info->link_sta->sta);
 		}
@@ -2809,8 +2794,7 @@ int mt7925_mcu_sta_update(struct mt792x_dev *dev,
 			  struct ieee80211_vif *vif,
 			  struct mt792x_link_sta *mlink,
 			  bool enable,
-			  enum mt76_sta_info_state state,
-			  struct mt792x_link_sta *pending)
+			  enum mt76_sta_info_state state)
 {
 	struct mt792x_vif *mvif = (struct mt792x_vif *)vif->drv_priv;
 	int rssi = -ewma_rssi_read(&mvif->bss_conf.rssi);
@@ -2828,7 +2812,7 @@ int mt7925_mcu_sta_update(struct mt792x_dev *dev,
 	info.wcid = &mlink->wcid;
 	info.newly = state != MT76_STA_INFO_STATE_ASSOC;
 
-	return mt7925_mcu_sta_cmd(&dev->mphy, &info, pending);
+	return mt7925_mcu_sta_cmd(&dev->mphy, &info);
 }
 
 int mt7925_mcu_set_beacon_filter(struct mt792x_dev *dev,

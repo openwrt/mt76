@@ -1355,7 +1355,7 @@ static int mt7925_mac_link_sta_add(struct mt76_dev *mdev,
 
 	/* Raise this link's STA_REC to STATE_NONE, after its BSS_INFO. */
 	ret = mt7925_mcu_sta_update(dev, link_sta, vif, mlink, true,
-				    MT76_STA_INFO_STATE_NONE, NULL);
+				    MT76_STA_INFO_STATE_NONE);
 	if (ret)
 		goto out_pm;
 
@@ -1428,12 +1428,12 @@ mt7925_mac_sec_link_sta_assoc(struct mt792x_dev *dev,
 		return -EINVAL;
 
 	ret = mt7925_mcu_sta_update(dev, pri_link_sta, vif, pri_mlink, true,
-				    MT76_STA_INFO_STATE_ASSOC, mlink);
+				    MT76_STA_INFO_STATE_ASSOC);
 	if (ret)
 		return ret;
 
 	return mt7925_mcu_sta_update(dev, link_sta, vif, mlink, true,
-				     MT76_STA_INFO_STATE_ASSOC, mlink);
+				     MT76_STA_INFO_STATE_ASSOC);
 }
 
 static int
@@ -1445,6 +1445,9 @@ mt7925_mac_sta_add_links(struct mt792x_dev *dev, struct ieee80211_vif *vif,
 	unsigned int link_id;
 	int err = 0;
 
+	/* Publish every link before sending any STA_REC, so the MLD setup TLV
+	 * describes the whole MLD.
+	 */
 	for_each_set_bit(link_id, &new_links, IEEE80211_MLD_MAX_NUM_LINKS) {
 		struct ieee80211_link_sta *link_sta;
 		struct mt792x_link_sta *mlink;
@@ -1480,16 +1483,36 @@ mt7925_mac_sta_add_links(struct mt792x_dev *dev, struct ieee80211_vif *vif,
 			mt76_sta_txq_wcid_set(sta, mlink->wcid.idx);
 		}
 
-		/* published into msta->link[]; let the unwind path free it */
 		added_links |= BIT(link_id);
+	}
 
-		err = mt7925_mac_link_sta_add(&dev->mt76, vif, link_sta,
-					      mlink);
-		if (!err && !is_deflink)
-			err = mt7925_mac_sec_link_sta_assoc(dev, vif, sta,
-							    link_sta, mlink);
+	/* Configure the primary link first, it anchors the MLD. */
+	if (!err && msta->deflink_id != IEEE80211_LINK_UNSPECIFIED &&
+	    (added_links & BIT(msta->deflink_id))) {
+		struct mt792x_link_sta *mlink =
+			mt792x_sta_to_link(msta, msta->deflink_id);
+		struct ieee80211_link_sta *link_sta =
+			mt792x_sta_to_link_sta(vif, sta, msta->deflink_id);
+
+		err = mt7925_mac_link_sta_add(&dev->mt76, vif, link_sta, mlink);
+	}
+	for_each_set_bit(link_id, &added_links,
+			 IEEE80211_MLD_MAX_NUM_LINKS) {
+		struct ieee80211_link_sta *link_sta;
+		struct mt792x_link_sta *mlink;
+
 		if (err)
 			break;
+		if (link_id == msta->deflink_id)
+			continue;
+
+		mlink = mt792x_sta_to_link(msta, link_id);
+		link_sta = mt792x_sta_to_link_sta(vif, sta, link_id);
+		err = mt7925_mac_link_sta_add(&dev->mt76, vif, link_sta,
+					      mlink);
+		if (!err)
+			err = mt7925_mac_sec_link_sta_assoc(dev, vif, sta,
+							    link_sta, mlink);
 	}
 
 	if (err && added_links)
@@ -1602,7 +1625,7 @@ static void mt7925_mac_link_sta_assoc(struct mt76_dev *mdev,
 		memset(mlink->airtime_ac, 0, sizeof(mlink->airtime_ac));
 
 	mt7925_mcu_sta_update(dev, link_sta, vif, mlink, true,
-			      MT76_STA_INFO_STATE_ASSOC, NULL);
+			      MT76_STA_INFO_STATE_ASSOC);
 
 	mt792x_mutex_release(dev);
 }
@@ -1709,7 +1732,7 @@ static void mt7925_mac_link_sta_remove(struct mt76_dev *mdev,
 	mt76_connac_pm_wake(&dev->mphy, &dev->pm);
 
 	mt7925_mcu_sta_update(dev, link_sta, vif, mlink, false,
-			      MT76_STA_INFO_STATE_NONE, NULL);
+			      MT76_STA_INFO_STATE_NONE);
 	mt7925_mac_wtbl_update(dev, mlink->wcid.idx,
 			       MT_WTBL_UPDATE_ADM_COUNT_CLEAR);
 
@@ -2527,7 +2550,7 @@ mt7925_start_ap(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 
 	err = mt7925_mcu_sta_update(dev, NULL, vif,
 				    &mvif->sta.deflink, true,
-				    MT76_STA_INFO_STATE_NONE, NULL);
+				    MT76_STA_INFO_STATE_NONE);
 out:
 	mt792x_mutex_release(dev);
 
@@ -2720,7 +2743,7 @@ static void mt7925_vif_cfg_changed(struct ieee80211_hw *hw,
 	if (changed & BSS_CHANGED_ASSOC) {
 		mt7925_mcu_sta_update(dev, NULL, vif,
 				      &mvif->sta.deflink, true,
-				      MT76_STA_INFO_STATE_ASSOC, NULL);
+				      MT76_STA_INFO_STATE_ASSOC);
 		mt7925_mcu_set_beacon_filter(dev, vif, vif->cfg.assoc);
 		if (!vif->cfg.assoc)
 			mt792x_rx_group_pn_forget(vif);
