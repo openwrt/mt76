@@ -391,7 +391,8 @@ static void mt7925_mac_link_bss_unwind(struct mt792x_dev *dev,
 
 static int mt7925_mac_link_bss_add(struct mt792x_dev *dev,
 				   struct ieee80211_bss_conf *link_conf,
-				   struct mt792x_link_sta *mlink)
+				   struct mt792x_link_sta *mlink,
+				   u8 link_idx)
 {
 	struct mt792x_bss_conf *mconf = mt792x_link_conf_to_mconf(link_conf);
 	struct ieee80211_vif *vif = link_conf->vif;
@@ -429,7 +430,10 @@ static int mt7925_mac_link_bss_add(struct mt792x_dev *dev,
 
 	mconf->mt76.wmm_idx = ieee80211_vif_is_mld(vif) ?
 			      0 : mconf->mt76.idx % MT76_CONNAC_MAX_WMM_SETS;
-	mconf->mt76.link_idx = hweight16(mvif->valid_links);
+	/* Per-MLD 0-based link index for the firmware, independent of the
+	 * device-wide BSS index (mt76.idx).
+	 */
+	mconf->mt76.link_idx = ieee80211_vif_is_mld(vif) ? link_idx : 0;
 
 	if (mvif->phy->mt76->chandef.chan &&
 	    mvif->phy->mt76->chandef.chan->band != NL80211_BAND_2GHZ)
@@ -551,7 +555,7 @@ mt7925_add_interface(struct ieee80211_hw *hw, struct ieee80211_vif *vif)
 	mvif->deflink_id = IEEE80211_LINK_UNSPECIFIED;
 	mvif->mlo_pm_state = MT792x_MLO_LINK_DISASSOC;
 
-	ret = mt7925_mac_link_bss_add(dev, &vif->bss_conf, &mvif->sta.deflink);
+	ret = mt7925_mac_link_bss_add(dev, &vif->bss_conf, &mvif->sta.deflink, 0);
 	if (ret < 0) {
 		struct mt76_wcid *wcid = &mvif->sta.deflink.wcid;
 
@@ -2809,9 +2813,11 @@ mt7925_change_vif_links(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 	unsigned long rem = old_links & ~new_links;
 	struct mt792x_dev *dev = mt792x_hw_dev(hw);
 	struct mt792x_phy *phy = mt792x_hw_phy(hw);
+	unsigned long added = 0, used_idx = 0;
+	unsigned long keep = old_links & ~rem;
 	struct ieee80211_bss_conf *link_conf;
-	unsigned long added = 0;
 	unsigned int link_id;
+	u8 link_idx;
 	int err;
 
 	if (old_links == new_links)
@@ -2859,6 +2865,13 @@ mt7925_change_vif_links(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 		mt792x_mac_link_bss_remove(dev, &mvif->bss_conf,
 					   &mvif->sta.deflink);
 
+	/* firmware link indexes still taken by the links that stay */
+	for_each_set_bit(link_id, &keep, IEEE80211_MLD_MAX_NUM_LINKS) {
+		mconf = mt76_dereference(mvif->link_conf[link_id], &dev->mt76);
+		if (mconf)
+			used_idx |= BIT(mconf->mt76.link_idx);
+	}
+
 	for_each_set_bit(link_id, &add, IEEE80211_MLD_MAX_NUM_LINKS) {
 		mconf = mconfs[link_id];
 		mlink = mlinks[link_id];
@@ -2867,7 +2880,10 @@ mt7925_change_vif_links(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 		rcu_assign_pointer(mvif->link_conf[link_id], mconf);
 		rcu_assign_pointer(mvif->sta.link[link_id], mlink);
 
-		err = mt7925_mac_link_bss_add(dev, link_conf, mlink);
+		link_idx = ffz(used_idx);
+		used_idx |= BIT(link_idx);
+
+		err = mt7925_mac_link_bss_add(dev, link_conf, mlink, link_idx);
 		if (err < 0)
 			goto free;
 
