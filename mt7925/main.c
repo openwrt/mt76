@@ -392,7 +392,7 @@ static void mt7925_mac_link_bss_unwind(struct mt792x_dev *dev,
 static int mt7925_mac_link_bss_add(struct mt792x_dev *dev,
 				   struct ieee80211_bss_conf *link_conf,
 				   struct mt792x_link_sta *mlink,
-				   u8 link_idx)
+				   bool share_omac, u8 link_idx)
 {
 	struct mt792x_bss_conf *mconf = mt792x_link_conf_to_mconf(link_conf);
 	struct ieee80211_vif *vif = link_conf->vif;
@@ -411,8 +411,11 @@ static int mt7925_mac_link_bss_add(struct mt792x_dev *dev,
 		}
 	}
 
-	mconf->mt76.omac_idx = ieee80211_vif_is_mld(vif) ?
-			       0 : mconf->mt76.idx;
+	/* Links share the primary OMAC except in 3-link hybrid mode. */
+	if (share_omac)
+		mconf->mt76.omac_idx = mvif->bss_conf.mt76.idx;
+	else
+		mconf->mt76.omac_idx = mconf->mt76.idx;
 	mconf->mt76.band_idx = MT792x_BAND_AUTO;
 
 	mconf->absent = false;
@@ -555,7 +558,8 @@ mt7925_add_interface(struct ieee80211_hw *hw, struct ieee80211_vif *vif)
 	mvif->deflink_id = IEEE80211_LINK_UNSPECIFIED;
 	mvif->mlo_pm_state = MT792x_MLO_LINK_DISASSOC;
 
-	ret = mt7925_mac_link_bss_add(dev, &vif->bss_conf, &mvif->sta.deflink, 0);
+	ret = mt7925_mac_link_bss_add(dev, &vif->bss_conf, &mvif->sta.deflink,
+				      true, 0);
 	if (ret < 0) {
 		struct mt76_wcid *wcid = &mvif->sta.deflink.wcid;
 
@@ -2817,6 +2821,7 @@ mt7925_change_vif_links(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 	unsigned long keep = old_links & ~rem;
 	struct ieee80211_bss_conf *link_conf;
 	unsigned int link_id;
+	bool share_omac;
 	u8 link_idx;
 	int err;
 
@@ -2872,6 +2877,7 @@ mt7925_change_vif_links(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 			used_idx |= BIT(mconf->mt76.link_idx);
 	}
 
+	share_omac = !mt7925_mlo_is_3_links_hybrid(phy, new_links);
 	for_each_set_bit(link_id, &add, IEEE80211_MLD_MAX_NUM_LINKS) {
 		mconf = mconfs[link_id];
 		mlink = mlinks[link_id];
@@ -2883,7 +2889,8 @@ mt7925_change_vif_links(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 		link_idx = ffz(used_idx);
 		used_idx |= BIT(link_idx);
 
-		err = mt7925_mac_link_bss_add(dev, link_conf, mlink, link_idx);
+		err = mt7925_mac_link_bss_add(dev, link_conf, mlink,
+					      share_omac, link_idx);
 		if (err < 0)
 			goto free;
 
