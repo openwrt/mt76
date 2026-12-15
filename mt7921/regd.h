@@ -53,7 +53,7 @@ struct mt7921_regd_query_req {
 };
 
 #define MT7921_REGD_SUPPORTED(phy) \
-	(((phy)->chip_cap & MT792x_CHIP_CAP_REGD_EN) && \
+	(((phy)->chip_cap & BIT_ULL(MT792x_CHIP_CAP_FWREGDCH_EN)) && \
 	(phy)->clc[MT792x_CLC_REGD])
 
 int mt7921_mcu_regd_update(struct mt792x_dev *dev, u8 *alpha2,

@@ -3347,7 +3347,7 @@ mt7925_mcu_bss_mld_tlv(struct sk_buff *skb,
 	mld->own_mld_id = mconf->mt76.idx + 32;
 	mld->remap_idx = 0xff;
 
-	if (phy->chip_cap & MT792x_CHIP_CAP_MLO_EML_EN) {
+	if (phy->chip_cap & BIT_ULL(MT792x_CHIP_CAP_MLO_EML_EN)) {
 		mld->eml_enable = !!(link_conf->vif->cfg.eml_cap &
 				     IEEE80211_EML_CAP_EMLSR_SUPP);
 	} else {

@@ -282,7 +282,7 @@ int mt7925_init_mlo_caps(struct mt792x_phy *phy)
 		},
 	};
 
-	if (!(phy->chip_cap & MT792x_CHIP_CAP_MLO_EN))
+	if (!(phy->chip_cap & BIT_ULL(MT792x_CHIP_CAP_MLO_EN)))
 		return 0;
 
 	ext_capab[0].eml_capabilities = phy->eml_cap;
@@ -357,7 +357,7 @@ int __mt7925_start(struct mt792x_phy *phy)
 	ieee80211_queue_delayed_work(mphy->hw, &mphy->mac_work,
 				     MT792x_WATCHDOG_TIME);
 
-	if (phy->chip_cap & MT792x_CHIP_CAP_WF_RF_PIN_CTRL_EVT_EN)
+	if (phy->chip_cap & BIT_ULL(MT792x_CHIP_CAP_WF_RF_PIN_CTRL_EVT_EN))
 		wiphy_rfkill_start_polling(mphy->hw->wiphy);
 
 	return 0;
@@ -574,7 +574,7 @@ mt7925_add_interface(struct ieee80211_hw *hw, struct ieee80211_vif *vif)
 	}
 
 	vif->driver_flags |= IEEE80211_VIF_BEACON_FILTER;
-	if (phy->chip_cap & MT792x_CHIP_CAP_RSSI_NOTIFY_EVT_EN)
+	if (phy->chip_cap & BIT_ULL(MT792x_CHIP_CAP_RSSI_NOTIFY_EVT_EN))
 		vif->driver_flags |= IEEE80211_VIF_SUPPORTS_CQM_RSSI;
 
 	INIT_WORK(&mvif->csa_work, mt7925_csa_work);

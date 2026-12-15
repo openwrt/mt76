@@ -45,7 +45,7 @@ static int mt7925e_init_reset(struct mt792x_dev *dev)
  */
 void mt7925e_axidma_cal_cache_init(struct mt792x_dev *dev)
 {
-	if (!(dev->phy.chip_cap & MT792x_CHIP_CAP_AXIDMA_EN))
+	if (!(dev->phy.chip_cap & BIT_ULL(MT792x_CHIP_CAP_AXIDMA_EN)))
 		return;
 
 	if (dev->cached_cal.va) {
@@ -101,7 +101,7 @@ static void mt7925e_unregister_device(struct mt792x_dev *dev)
 	struct mt76_connac_pm *pm = &dev->pm;
 	struct ieee80211_hw *hw = mt76_hw(dev);
 
-	if (dev->phy.chip_cap & MT792x_CHIP_CAP_WF_RF_PIN_CTRL_EVT_EN)
+	if (dev->phy.chip_cap & BIT_ULL(MT792x_CHIP_CAP_WF_RF_PIN_CTRL_EVT_EN))
 		wiphy_rfkill_stop_polling(hw->wiphy);
 
 	/* mt7925_init_work() sets hw_init_done, so cancel it first.

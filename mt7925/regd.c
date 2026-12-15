@@ -451,7 +451,7 @@ int mt7925_regd_change(struct mt792x_phy *phy, char *alpha2)
 
 	if (MT7925_REGD_SUPPORTED(phy)) {
 		return mt7925_regd_update(phy, alpha2);
-	} else if (phy->chip_cap & MT792x_CHIP_CAP_11D_EN) {
+	} else if (phy->chip_cap & BIT_ULL(MT792x_CHIP_CAP_11D_EN)) {
 		return regulatory_hint(wiphy, alpha2);
 	} else {
 		return mt7925_mcu_set_clc(dev, alpha2, ENVIRON_INDOOR);
@@ -470,7 +470,7 @@ int mt7925_regd_init(struct mt792x_phy *phy)
 		wiphy->regulatory_flags |= REGULATORY_WIPHY_SELF_MANAGED |
 					   REGULATORY_DISABLE_BEACON_HINTS;
 		return mt7925_regd_update(phy, "00");
-	} else if (phy->chip_cap & MT792x_CHIP_CAP_11D_EN) {
+	} else if (phy->chip_cap & BIT_ULL(MT792x_CHIP_CAP_11D_EN)) {
 		wiphy->regulatory_flags |= REGULATORY_COUNTRY_IE_IGNORE |
 					   REGULATORY_DISABLE_BEACON_HINTS;
 	} else {

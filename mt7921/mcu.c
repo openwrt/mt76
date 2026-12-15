@@ -1461,7 +1461,7 @@ int __mt7921_mcu_set_clc(struct mt792x_dev *dev, u8 *alpha2,
 	if (!clc)
 		return 0;
 
-	if (dev->phy.chip_cap & MT792x_CHIP_CAP_CLC_EVT_EN)
+	if (dev->phy.chip_cap & BIT_ULL(MT792x_CHIP_CAP_CLC_EVT_EN))
 		req.cap |= CLC_CAP_EVT_EN;
 
 	np = mt76_find_power_limits_node(&dev->mt76);

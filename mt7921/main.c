@@ -260,7 +260,7 @@ int __mt7921_start(struct mt792x_phy *phy)
 			return err;
 	}
 
-	if (phy->chip_cap & MT792x_CHIP_CAP_WF_RF_PIN_CTRL_EVT_EN) {
+	if (phy->chip_cap & BIT_ULL(MT792x_CHIP_CAP_WF_RF_PIN_CTRL_EVT_EN)) {
 		mt7921_mcu_wf_rf_pin_ctrl(phy, WF_RF_PIN_INIT);
 		wiphy_rfkill_start_polling(mphy->hw->wiphy);
 	}
@@ -385,7 +385,7 @@ mt7921_add_interface(struct ieee80211_hw *hw, struct ieee80211_vif *vif)
 	}
 
 	vif->driver_flags |= IEEE80211_VIF_BEACON_FILTER;
-	if (phy->chip_cap & MT792x_CHIP_CAP_RSSI_NOTIFY_EVT_EN)
+	if (phy->chip_cap & BIT_ULL(MT792x_CHIP_CAP_RSSI_NOTIFY_EVT_EN))
 		vif->driver_flags |= IEEE80211_VIF_SUPPORTS_CQM_RSSI;
 
 	INIT_WORK(&mvif->csa_work, mt7921_csa_work);

@@ -47,7 +47,7 @@ static void mt7921e_unregister_device(struct mt792x_dev *dev)
 	struct pci_dev *pdev = to_pci_dev(dev->mt76.dev);
 	struct ieee80211_hw *hw = mt76_hw(dev);
 
-	if (dev->phy.chip_cap & MT792x_CHIP_CAP_WF_RF_PIN_CTRL_EVT_EN)
+	if (dev->phy.chip_cap & BIT_ULL(MT792x_CHIP_CAP_WF_RF_PIN_CTRL_EVT_EN))
 		wiphy_rfkill_stop_polling(hw->wiphy);
 
 	mt7921_unregister_device(dev);
