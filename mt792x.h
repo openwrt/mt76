@@ -185,7 +185,6 @@ struct mt792x_sta {
 
 	u16 valid_links;
 	u8 deflink_id;
-	u8 seclink_id;
 	bool deflink_idx_kept;
 	bool decap_offload; /* remembered, applied to links added later */
 
@@ -295,6 +294,7 @@ struct mt792x_vif {
 	bool roc_join_held; /* join ROC kept until the STA is authorized */
 	u8 roc_token; /* token of the last ROC this vif requested */
 	bool gtk_rekey_offload;
+	/* Links set up in the driver and firmware, active or not */
 	u16 valid_links;
 	/* Links the firmware reports active, U16_MAX before the first report */
 	u16 fw_active_links;

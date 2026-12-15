@@ -2778,8 +2778,6 @@ mt7925_mcu_sta_mld_tlv(struct sk_buff *skb,
 	mld->link[cnt].wlan_id = cpu_to_le16(pri_mlink->wcid.idx);
 	mld->link[cnt++].bss_idx = mconf->mt76.idx;
 
-	/* mt7925_mac_sta_deflink_move() prefers the secondary link */
-	msta->seclink_id = IEEE80211_LINK_UNSPECIFIED;
 	for_each_set_bit(link_id, &valid, IEEE80211_MLD_MAX_NUM_LINKS) {
 		struct mt792x_link_sta *mlink_i;
 
@@ -2797,10 +2795,8 @@ mt7925_mcu_sta_mld_tlv(struct sk_buff *skb,
 		if (!mconf)
 			continue;
 
-		if (cnt == 1) {
+		if (cnt == 1)
 			mld->secondary_id = cpu_to_le16(mlink_i->wcid.idx);
-			msta->seclink_id = link_id;
-		}
 
 		mld->link[cnt].wlan_id = cpu_to_le16(mlink_i->wcid.idx);
 		mld->link[cnt++].bss_idx = mconf->mt76.idx;
@@ -2875,17 +2871,9 @@ mt7925_mcu_sta_cmd(struct mt76_phy *phy,
 	}
 
 	if (!info->enable) {
-		struct mt792x_sta *msta;
-
-		msta = (struct mt792x_sta *)info->link_sta->sta->drv_priv;
 		mt7925_mcu_sta_remove_tlv(skb);
-
-		/* One MLD record serves all links of the station, and the
-		 * caller drops the removed link from valid_links first.
-		 */
-		if (!msta->valid_links)
-			mt76_connac_mcu_add_tlv(skb, STA_REC_MLD_OFF,
-						sizeof(struct tlv));
+		mt76_connac_mcu_add_tlv(skb, STA_REC_MLD_OFF,
+					sizeof(struct tlv));
 	} else {
 		if (!info->link_sta)
 			mlink = &mvif->sta.deflink;
