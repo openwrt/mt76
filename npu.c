@@ -539,6 +539,10 @@ void mt76_npu_deinit(struct mt76_dev *dev)
 	struct airoha_ppe_dev *ppe_dev = NULL;
 	struct airoha_npu *npu = NULL;
 
+	/* dev->bus is not set if the probe failed before the bus init */
+	if (!dev->bus || !mt76_is_mmio(dev))
+		return;
+
 	mutex_lock(&dev->mutex);
 
 	npu = rcu_replace_pointer(dev->mmio.npu, npu,
