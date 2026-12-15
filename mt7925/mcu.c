@@ -323,7 +323,9 @@ void mt7925_mcu_set_suspend_iter(void *priv, u8 *mac,
 	bool suspend = !test_bit(MT76_STATE_RUNNING, &phy->state);
 	struct ieee80211_hw *hw = phy->hw;
 	struct cfg80211_wowlan *wowlan = hw->wiphy->wowlan_config;
+	struct mt792x_vif *mvif = (struct mt792x_vif *)vif->drv_priv;
 	struct mt792x_dev *dev = mt792x_hw_dev(hw);
+	bool nd;
 	int i;
 
 	mt76_connac_mcu_set_gtk_rekey(phy->dev, vif, suspend);
@@ -342,7 +344,17 @@ void mt7925_mcu_set_suspend_iter(void *priv, u8 *mac,
 	if (vif->type == NL80211_IFTYPE_STATION &&
 	    !vif->cfg.assoc && !wowlan->nd_config)
 		return;
+
+	/* Net Detect runs a sched scan on the DEV of a disconnected station */
+	nd = vif->type == NL80211_IFTYPE_STATION && !vif->cfg.assoc;
+	if (nd && suspend)
+		mt792x_mcu_set_dev_active(dev, &vif->bss_conf, &mvif->bss_conf,
+					  &mvif->sta.deflink.wcid, true);
+
 	mt7925_connac_mcu_set_wow_ctrl(phy, vif, suspend, wowlan);
+
+	if (nd && !suspend)
+		mt7925_sched_scan_dev_release(dev, vif);
 
 	/*
 	 * Disable NAN low power event reporting while suspended, and

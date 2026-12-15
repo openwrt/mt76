@@ -896,6 +896,8 @@ static int mt7925_remain_on_channel(struct ieee80211_hw *hw,
 	int err;
 
 	mt792x_mutex_acquire(phy->dev);
+	mt792x_mcu_set_dev_active(phy->dev, &vif->bss_conf, &mvif->bss_conf,
+				  &mvif->sta.deflink.wcid, true);
 	err = mt7925_set_roc(phy, &mvif->bss_conf,
 			     chan, duration, MT7925_ROC_REQ_ROC);
 	mt792x_mutex_release(phy->dev);
@@ -1662,15 +1664,37 @@ static void mt7925_mac_link_sta_remove(struct mt76_dev *mdev,
 	link_conf = mt792x_vif_to_bss_conf(vif, link_id);
 
 	if (vif->type == NL80211_IFTYPE_STATION && !link_sta->sta->tdls) {
+		struct mt792x_vif *mvif = (struct mt792x_vif *)vif->drv_priv;
 		struct mt792x_bss_conf *mconf;
 
 		mconf = mt792x_link_conf_to_mconf(link_conf);
 
-		if (ieee80211_vif_is_mld(vif))
-			mt792x_mac_link_bss_remove(dev, mconf, mlink);
-		else
+		/* reset to auto band so the deactivate drops the band binding;
+		 * mt7927 keeps a fixed band
+		 */
+		if (!is_mt7927(&dev->mt76))
+			mconf->mt76.band_idx = MT792x_BAND_AUTO;
+		/* back to the legacy WMM index, MLO uses 0 */
+		mconf->mt76.wmm_idx = mconf->mt76.idx %
+				      MT76_CONNAC_MAX_WMM_SETS;
+
+		if (ieee80211_vif_is_mld(vif)) {
+			/* Sub-links are removed. The primary link is kept for
+			 * reconnect but deactivated in firmware.
+			 */
+			if (mconf != &mvif->bss_conf) {
+				mt792x_mac_link_bss_remove(dev, mconf, mlink);
+			} else {
+				mt792x_mcu_set_dev_active(dev, link_conf, mconf,
+							  &mlink->wcid, false);
+			}
+		} else {
+			/* deactivate DEV and BSS, re-activated on the next connect */
 			mt7925_mcu_add_bss_info(&dev->phy, mconf->mt76.ctx, link_conf,
 						link_sta, false);
+			mt792x_mcu_set_dev_active(dev, link_conf, mconf,
+						  &mlink->wcid, false);
+		}
 	}
 
 	spin_lock_bh(&mdev->sta_poll_lock);
@@ -1753,6 +1777,12 @@ mt7925_mac_sta_remove_links(struct mt792x_dev *dev, struct ieee80211_vif *vif,
 			continue;
 
 		mconf = mt792x_link_conf_to_mconf(link_conf);
+
+		/* reset to auto band before the disconnect command; mt7927
+		 * keeps a fixed band
+		 */
+		if (!is_mt7927(&dev->mt76))
+			mconf->mt76.band_idx = MT792x_BAND_AUTO;
 
 		mt7925_mcu_add_bss_info(&dev->phy, mconf->mt76.ctx, link_conf,
 					link_sta, false);
@@ -2015,15 +2045,37 @@ void mt7925_scan_work(struct work_struct *work)
 	}
 }
 
+/* A sched scan runs on the DEV, which a disconnected station keeps
+ * deactivated. Drop the DEV again once the scan stops, unless the vif
+ * still uses it.
+ */
+void mt7925_sched_scan_dev_release(struct mt792x_dev *dev,
+				   struct ieee80211_vif *vif)
+{
+	struct mt792x_vif *mvif = (struct mt792x_vif *)vif->drv_priv;
+
+	if (vif->type != NL80211_IFTYPE_STATION || vif->cfg.assoc ||
+	    mvif->bss_conf.mt76.ctx ||
+	    test_bit(MT76_HW_SCANNING, &dev->mphy.state) ||
+	    test_bit(MT76_STATE_ROC, &dev->mphy.state))
+		return;
+
+	mt792x_mcu_set_dev_active(dev, &vif->bss_conf, &mvif->bss_conf,
+				  &mvif->sta.deflink.wcid, false);
+}
+
 static int
 mt7925_hw_scan(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 	       struct ieee80211_scan_request *req)
 {
+	struct mt792x_vif *mvif = (struct mt792x_vif *)vif->drv_priv;
 	struct mt792x_dev *dev = mt792x_hw_dev(hw);
 	struct mt76_phy *mphy = hw->priv;
 	int err;
 
 	mt792x_mutex_acquire(dev);
+	mt792x_mcu_set_dev_active(dev, &vif->bss_conf, &mvif->bss_conf,
+				  &mvif->sta.deflink.wcid, true);
 	err = mt7925_mcu_hw_scan(mphy, vif, req);
 	mt792x_mutex_release(dev);
 
@@ -2047,11 +2099,15 @@ mt7925_start_sched_scan(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 			struct cfg80211_sched_scan_request *req,
 			struct ieee80211_scan_ies *ies)
 {
+	struct mt792x_vif *mvif = (struct mt792x_vif *)vif->drv_priv;
 	struct mt792x_dev *dev = mt792x_hw_dev(hw);
 	struct mt76_phy *mphy = hw->priv;
 	int err;
 
 	mt792x_mutex_acquire(dev);
+
+	mt792x_mcu_set_dev_active(dev, &vif->bss_conf, &mvif->bss_conf,
+				  &mvif->sta.deflink.wcid, true);
 
 	err = mt7925_mcu_sched_scan_req(mphy, vif, req, ies);
 	if (err < 0)
@@ -2059,6 +2115,8 @@ mt7925_start_sched_scan(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 
 	err = mt7925_mcu_sched_scan_enable(mphy, vif, true);
 out:
+	if (err < 0)
+		mt7925_sched_scan_dev_release(dev, vif);
 	mt792x_mutex_release(dev);
 
 	return err;
@@ -2073,6 +2131,7 @@ mt7925_stop_sched_scan(struct ieee80211_hw *hw, struct ieee80211_vif *vif)
 
 	mt792x_mutex_acquire(dev);
 	err = mt7925_mcu_sched_scan_enable(mphy, vif, false);
+	mt7925_sched_scan_dev_release(dev, vif);
 	mt792x_mutex_release(dev);
 
 	return err;
@@ -2800,16 +2859,19 @@ mt7925_change_vif_links(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 
 	mvif->valid_links = new_links;
 
-	/* Restore the legacy BSS after disabling MLO */
-	if (old_links && !new_links) {
-		mt792x_mac_link_bss_remove(dev, &mvif->bss_conf,
-					   &mvif->sta.deflink);
-		err = mt7925_mac_link_bss_add(dev, &vif->bss_conf,
-					      &mvif->sta.deflink);
-		if (err < 0) {
-			mt792x_mutex_release(dev);
-			return err;
-		}
+	/* The normal MLO to legacy switch is handled on the sta_remove path,
+	 * which deactivates the DEV and restores the legacy WMM index; the
+	 * next connect, scan or off-channel reactivates the DEV with the
+	 * legacy address. This only covers a failed connection setup in
+	 * ieee80211_prep_connection(), where the links are torn down without
+	 * a station removal.
+	 */
+	if (!new_links) {
+		mvif->bss_conf.mt76.omac_idx = mvif->bss_conf.mt76.idx;
+		mvif->bss_conf.mt76.wmm_idx = mvif->bss_conf.mt76.idx %
+					      MT76_CONNAC_MAX_WMM_SETS;
+		mt792x_mcu_set_dev_active(dev, &vif->bss_conf, &mvif->bss_conf,
+					  &mvif->sta.deflink.wcid, false);
 	}
 
 	mt792x_mutex_release(dev);
@@ -2922,27 +2984,6 @@ mt7925_can_activate_links(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 	return active_links & BIT(mvif->deflink_id);
 }
 
-static int
-mt7927_reconfig_band(struct mt792x_dev *dev, struct ieee80211_vif *vif,
-		     struct ieee80211_bss_conf *link_conf,
-		     struct mt792x_bss_conf *mconf,
-		     u8 band_idx)
-{
-	struct mt792x_vif *mvif = (struct mt792x_vif *)vif->drv_priv;
-	struct mt792x_link_sta *mlink = &mvif->sta.deflink;
-	int ret;
-
-	ret = mt792x_mcu_set_dev_active(dev, link_conf, mconf,
-					&mlink->wcid, false);
-	if (ret)
-		return ret;
-
-	mconf->mt76.band_idx = band_idx;
-
-	return mt792x_mcu_set_dev_active(dev, link_conf, mconf,
-					 &mlink->wcid, true);
-}
-
 static int mt7925_assign_vif_chanctx(struct ieee80211_hw *hw,
 				     struct ieee80211_vif *vif,
 				     struct ieee80211_bss_conf *link_conf,
@@ -2952,7 +2993,6 @@ static int mt7925_assign_vif_chanctx(struct ieee80211_hw *hw,
 	struct mt792x_dev *dev = mt792x_hw_dev(hw);
 	struct ieee80211_bss_conf *pri_link_conf;
 	struct mt792x_bss_conf *mconf;
-	u8 band_idx;
 
 	mt792x_mutex_acquire(dev);
 
@@ -2967,11 +3007,16 @@ static int mt7925_assign_vif_chanctx(struct ieee80211_hw *hw,
 	} else {
 		mconf = &mvif->bss_conf;
 
+		/* mt7927 has a fixed band, which the DEV takes on activation */
 		if (is_mt7927(&dev->mt76)) {
-			band_idx = mt7927_band_idx(ctx->def.chan->band);
-
-			mt7927_reconfig_band(dev, vif, link_conf, mconf, band_idx);
+			mt792x_mcu_set_dev_active(dev, link_conf, mconf,
+						  &mvif->sta.deflink.wcid, false);
+			mconf->mt76.band_idx =
+				mt7927_band_idx(ctx->def.chan->band);
 		}
+
+		mt792x_mcu_set_dev_active(dev, link_conf, mconf,
+					  &mvif->sta.deflink.wcid, true);
 	}
 
 	mconf->mt76.ctx = ctx;
