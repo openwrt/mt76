@@ -34,6 +34,18 @@
 #define MT792x_FW_CAP_NAN	BIT(5)
 #define MT792x_FW_CAP_CNM	BIT(7)
 
+/* DBDC band index; 0xff lets firmware pick the band */
+enum mt792x_band_idx {
+	MT792x_BAND_0 = 0,
+	MT792x_BAND_1 = 1,
+	MT792x_BAND_2 = 2,
+	MT792x_BAND_3 = 3,
+	MT792x_BAND_LIT = 3,
+	MT792x_BAND_NUM,
+	MT792x_BAND_ALL = 0xfe,
+	MT792x_BAND_AUTO = 0xff,
+};
+
 /* Chip capability bit positions reported by firmware.
  * Use with BIT_ULL(): chip_cap & BIT_ULL(MT792x_CHIP_CAP_x).
  */

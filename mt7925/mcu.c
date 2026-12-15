@@ -1837,10 +1837,10 @@ int mt7925_mcu_set_mlo_roc(struct mt792x_phy *phy, struct mt792x_bss_conf *mconf
 		req.roc[i].center_chan2 = 0;
 		req.roc[i].center_chan2_from_ap = 0;
 
-		/* STR : 0xfe indicates BAND_ALL with enabling DBDC
-		 * EMLSR : 0xff indicates (BAND_AUTO) without DBDC
-		 */
-		req.roc[i].dbdcband = type == MT7925_ROC_REQ_JOIN ? 0xfe : 0xff;
+		/* STR enables DBDC on all bands; otherwise let firmware pick */
+		req.roc[i].dbdcband = type == MT7925_ROC_REQ_JOIN ?
+				      MT792x_BAND_ALL :
+				      MT792x_BAND_AUTO;
 
 		if (chan->hw_value < center_ch)
 			req.roc[i].sco = 1; /* SCA */
@@ -1891,7 +1891,7 @@ int mt7925_mcu_set_roc(struct mt792x_phy *phy, struct mt792x_bss_conf *mconf,
 			.maxinterval = cpu_to_le32(duration),
 			.bss_idx = mconf->mt76.idx,
 			.control_channel = chan->hw_value,
-			.dbdcband = 0xff, /* auto */
+			.dbdcband = MT792x_BAND_AUTO,
 		},
 	};
 	struct cfg80211_chan_def chandef;
@@ -1959,7 +1959,7 @@ int mt7925_mcu_abort_roc(struct mt792x_phy *phy, u8 bss_idx, u8 token_id)
 			.len = cpu_to_le16(sizeof(struct roc_abort_tlv)),
 			.tokenid = token_id,
 			.bss_idx = bss_idx,
-			.dbdcband = 0xff, /* auto*/
+			.dbdcband = MT792x_BAND_AUTO,
 		},
 	};
 

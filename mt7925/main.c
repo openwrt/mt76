@@ -412,7 +412,7 @@ static int mt7925_mac_link_bss_add(struct mt792x_dev *dev,
 
 	mconf->mt76.omac_idx = ieee80211_vif_is_mld(vif) ?
 			       0 : mconf->mt76.idx;
-	mconf->mt76.band_idx = 0xff;
+	mconf->mt76.band_idx = MT792x_BAND_AUTO;
 
 	mconf->absent = false;
 
@@ -2400,7 +2400,7 @@ mt7925_start_ap(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 		if (!err)
 			roc_taken = true;
 		else if (!is_mt7927(&dev->mt76))
-			mconf->mt76.band_idx = 0xff;
+			mconf->mt76.band_idx = MT792x_BAND_AUTO;
 	}
 
 	err = mt7925_mcu_add_bss_info(&dev->phy, mconf->mt76.ctx,
