@@ -1212,6 +1212,19 @@ mt7925_sta_link_idx_kept(struct mt792x_sta *msta, struct mt792x_link_sta *mlink)
 	return mlink == &msta->deflink && msta->deflink_idx_kept;
 }
 
+/* Undo the host-side publish of a link wcid. */
+static void mt7925_mac_link_sta_free_wcid(struct mt76_dev *mdev,
+					  struct mt792x_sta *msta,
+					  struct mt792x_link_sta *mlink)
+{
+	struct mt76_wcid *wcid = &mlink->wcid;
+
+	rcu_assign_pointer(mdev->wcid[wcid->idx], NULL);
+	mt76_wcid_cleanup(mdev, wcid);
+	if (!mt7925_sta_link_idx_kept(msta, mlink))
+		mt76_wcid_mask_clear(mdev->wcid_mask, wcid->idx);
+}
+
 static int mt7925_mac_link_sta_add(struct mt76_dev *mdev,
 				   struct ieee80211_vif *vif,
 				   struct ieee80211_link_sta *link_sta,
@@ -1345,14 +1358,8 @@ out_pm:
 	if (pm_woken)
 		mt76_connac_power_save_sched(&dev->mphy, &dev->pm);
 out_wcid:
-	if (wcid_published) {
-		u16 idx = wcid->idx;
-
-		rcu_assign_pointer(dev->mt76.wcid[idx], NULL);
-		mt76_wcid_cleanup(mdev, wcid);
-		if (!mt7925_sta_link_idx_kept(msta, mlink))
-			mt76_wcid_mask_clear(mdev->wcid_mask, wcid->idx);
-	}
+	if (wcid_published)
+		mt7925_mac_link_sta_free_wcid(mdev, msta, mlink);
 	return ret;
 }
 
@@ -1374,7 +1381,6 @@ mt7925_mac_sta_unwind_links_host(struct mt792x_dev *dev,
 
 	for_each_set_bit(link_id, &links, IEEE80211_MLD_MAX_NUM_LINKS) {
 		struct mt792x_link_sta *mlink;
-		u16 idx;
 
 		mlink = rcu_replace_pointer(msta->link[link_id], NULL,
 					    lockdep_is_held(&dev->mt76.mutex));
@@ -1385,11 +1391,7 @@ mt7925_mac_sta_unwind_links_host(struct mt792x_dev *dev,
 		if (msta->deflink_id == link_id)
 			msta->deflink_id = IEEE80211_LINK_UNSPECIFIED;
 
-		idx = mlink->wcid.idx;
-		rcu_assign_pointer(dev->mt76.wcid[idx], NULL);
-		mt76_wcid_cleanup(&dev->mt76, &mlink->wcid);
-		if (!mt7925_sta_link_idx_kept(msta, mlink))
-			mt76_wcid_mask_clear(dev->mt76.wcid_mask, idx);
+		mt7925_mac_link_sta_free_wcid(&dev->mt76, msta, mlink);
 
 		if (mlink != &msta->deflink)
 			kfree_rcu(mlink, rcu_head);
@@ -1646,7 +1648,6 @@ static void mt7925_mac_link_sta_remove(struct mt76_dev *mdev,
 	struct mt76_wcid *wcid = &mlink->wcid;
 	struct ieee80211_bss_conf *link_conf;
 	u8 link_id = link_sta->link_id;
-	u16 idx = wcid->idx;
 
 	mt7925_roc_abort_sync(dev);
 
@@ -1677,13 +1678,10 @@ static void mt7925_mac_link_sta_remove(struct mt76_dev *mdev,
 		list_del_init(&mlink->wcid.poll_list);
 	spin_unlock_bh(&mdev->sta_poll_lock);
 
-	rcu_assign_pointer(dev->mt76.wcid[idx], NULL);
-	mt76_wcid_cleanup(mdev, wcid);
 	/* __mt76_sta_remove() frees the index of the embedded wcid */
 	if (mlink == &msta->deflink)
 		msta->deflink_idx_kept = true;
-	else
-		mt76_wcid_mask_clear(mdev->wcid_mask, idx);
+	mt7925_mac_link_sta_free_wcid(mdev, msta, mlink);
 
 	if (vif->type == NL80211_IFTYPE_NAN || vif->type == NL80211_IFTYPE_NAN_DATA)
 		mt7925_nan_peer_wcids_free(mdev, vif, link_sta->sta);
