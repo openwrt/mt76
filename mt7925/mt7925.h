@@ -129,6 +129,29 @@ struct mt7925_uni_beacon_loss_event {
 	struct mt7925_beacon_loss_tlv beacon_loss;
 } __packed;
 
+/* STA_REC event: MLO link state */
+#define MT7925_STAREC_TAG_MLO_LINK_STATE	0x27
+
+/* link_state values */
+#define MT7925_MLO_LINK_STATE_ACTIVE		0
+#define MT7925_MLO_LINK_STATE_INACTIVE		1
+
+struct mt7925_starec_mlo_link_state_tlv {
+	__le16 tag;
+	__le16 len;
+	u8 link_state;
+	u8 reason;
+	u8 pad[2];
+} __packed;
+
+struct mt7925_uni_starec_event {
+	struct {
+		__le16 wlan_idx;
+		u8 pad[2];
+	} __packed hdr;
+	u8 tlv[];
+} __packed;
+
 struct mt7925_uni_rssi_monitor_event {
 		__le16 tag;
 		__le16 len;

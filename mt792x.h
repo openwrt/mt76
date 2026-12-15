@@ -296,6 +296,10 @@ struct mt792x_vif {
 	u8 roc_token; /* token of the last ROC this vif requested */
 	bool gtk_rekey_offload;
 	u16 valid_links;
+	/* Links the firmware reports active, U16_MAX before the first report */
+	u16 fw_active_links;
+	/* Links of fw_active_links left out as unusable */
+	u16 fw_unusable_links;
 	u8 deflink_id;
 	enum mt792x_mlo_pm_state mlo_pm_state;
 

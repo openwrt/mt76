@@ -557,6 +557,8 @@ mt7925_add_interface(struct ieee80211_hw *hw, struct ieee80211_vif *vif)
 	mvif->sta.vif = mvif;
 	mvif->deflink_id = IEEE80211_LINK_UNSPECIFIED;
 	mvif->mlo_pm_state = MT792x_MLO_LINK_DISASSOC;
+	mvif->fw_active_links = U16_MAX;
+	mvif->fw_unusable_links = 0;
 
 	ret = mt7925_mac_link_bss_add(dev, &vif->bss_conf, &mvif->sta.deflink,
 				      true, 0);
@@ -1942,6 +1944,8 @@ void mt7925_mac_sta_remove(struct mt76_dev *mdev, struct ieee80211_vif *vif,
 	}
 
 	mvif->mlo_pm_state = MT792x_MLO_LINK_DISASSOC;
+	mvif->fw_active_links = U16_MAX;
+	mvif->fw_unusable_links = 0;
 }
 EXPORT_SYMBOL_GPL(mt7925_mac_sta_remove);
 

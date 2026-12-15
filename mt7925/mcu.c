@@ -851,6 +851,110 @@ mt7925_mcu_handle_mbmc_event(struct mt792x_dev *dev, struct sk_buff *skb)
 	}
 }
 
+/* Apply the link state reported by firmware to the vif active links. */
+static void
+mt7925_mcu_starec_link_state(struct mt792x_dev *dev, u16 wlan_idx,
+			     struct mt7925_starec_mlo_link_state_tlv *state)
+{
+	struct mt792x_link_sta *mlink;
+	struct ieee80211_vif *vif;
+	struct mt792x_vif *mvif;
+	struct mt792x_sta *msta;
+	struct mt76_wcid *wcid;
+	u16 links, unusable;
+	u8 link_id;
+
+	rcu_read_lock();
+
+	wcid = mt76_wcid_ptr(dev, wlan_idx);
+	if (!wcid || !wcid->sta)
+		goto out;
+
+	mlink = container_of(wcid, struct mt792x_link_sta, wcid);
+	msta = mlink->sta;
+	if (!msta || !msta->vif)
+		goto out;
+
+	vif = container_of((void *)msta->vif, struct ieee80211_vif, drv_priv);
+	if (!ieee80211_vif_is_mld(vif))
+		goto out;
+
+	mvif = (struct mt792x_vif *)vif->drv_priv;
+	link_id = wcid->link_id;
+
+	/* Build on the reported state, not on vif->active_links, which the
+	 * async work updates only later. U16_MAX: no event since association.
+	 */
+	links = mvif->fw_active_links;
+	if (links == U16_MAX)
+		links = vif->active_links;
+
+	switch (state->link_state) {
+	case MT7925_MLO_LINK_STATE_ACTIVE:
+		links |= BIT(link_id);
+		break;
+	case MT7925_MLO_LINK_STATE_INACTIVE:
+		links &= ~BIT(link_id);
+		break;
+	default:
+		/* unknown state, leave the links as they are */
+		goto out;
+	}
+
+	mvif->fw_active_links = links;
+
+	/* mac80211 silently drops a set with an unusable (e.g. dormant)
+	 * link, so leave it out and keep it in fw_active_links.
+	 */
+	unusable = links & ~ieee80211_vif_usable_links(vif);
+	if (unusable & ~mvif->fw_unusable_links)
+		dev_warn(dev->mt76.dev, "FW active links 0x%x, usable 0x%x\n",
+			 links, ieee80211_vif_usable_links(vif));
+	mvif->fw_unusable_links = unusable;
+	links &= ~unusable;
+
+	/* mac80211 rejects an empty set, wait for the next ACTIVE event */
+	if (links)
+		ieee80211_set_active_links_async(vif, links);
+
+out:
+	rcu_read_unlock();
+}
+
+static void
+mt7925_mcu_starec_event(struct mt792x_dev *dev, struct sk_buff *skb)
+{
+	struct mt7925_uni_starec_event *event;
+	struct tlv *tlv;
+	u16 wlan_idx;
+	u32 tlv_len;
+
+	if (skb->len < sizeof(struct mt7925_mcu_rxd) + sizeof(event->hdr))
+		return;
+
+	skb_pull(skb, sizeof(struct mt7925_mcu_rxd));
+	event = (struct mt7925_uni_starec_event *)skb->data;
+	wlan_idx = le16_to_cpu(event->hdr.wlan_idx);
+
+	tlv = (struct tlv *)event->tlv;
+	tlv_len = skb->len - sizeof(event->hdr);
+
+	mt7925_for_each_tlv(tlv, tlv_len) {
+		switch (le16_to_cpu(tlv->tag)) {
+		case MT7925_STAREC_TAG_MLO_LINK_STATE:
+			if (le16_to_cpu(tlv->len) <
+			    sizeof(struct mt7925_starec_mlo_link_state_tlv))
+				break;
+
+			mt7925_mcu_starec_link_state(dev, wlan_idx,
+						     (void *)tlv);
+			break;
+		default:
+			break;
+		}
+	}
+}
+
 static void
 mt7925_mcu_uni_rx_unsolicited_event(struct mt792x_dev *dev,
 				    struct sk_buff *skb)
@@ -886,6 +990,9 @@ mt7925_mcu_uni_rx_unsolicited_event(struct mt792x_dev *dev,
 		break;
 	case MCU_UNI_EVENT_BSS_IS_ABSENCE:
 		mt7925_p2p_mcu_bss_is_absence_event(dev, skb);
+		break;
+	case MCU_UNI_EVENT_STAREC:
+		mt7925_mcu_starec_event(dev, skb);
 		break;
 	case MCU_UNI_EVENT_RSSI_MONITOR:
 		mt7925_mcu_rssi_monitor_event(dev, skb);
