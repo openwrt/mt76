@@ -1529,6 +1529,8 @@ static int mt7915_sta_wds_entry_add(struct ieee80211_hw *hw,
 	if (ret)
 		return ret;
 
+	mt7915_mac_wtbl_update(dev, wcid->idx, MT_WTBL_UPDATE_ADM_COUNT_CLEAR);
+
 	if (msta->conn_state != CONN_STATE_DISCONNECT) {
 		mt7915_mac_sta_wtbl_set(dev, wcid->idx);
 		ret = mt7915_mcu_add_rate_ctrl(dev, vif, sta, wcid, false);
@@ -1536,15 +1538,17 @@ static int mt7915_sta_wds_entry_add(struct ieee80211_hw *hw,
 			return ret;
 	}
 
-	ieee80211_iter_keys(hw, vif, mt7915_sta_wds_key_iter, &kd);
-	if (kd.ret)
-		return kd.ret;
-
 	ret = mt7915_mcu_get_wtbl_pn(dev, &msta->wcid, &pn);
 	if (ret)
 		return ret;
 
-	return mt7915_mcu_set_wtbl_pn(dev, wcid, pn + MT7915_WDS_PN_MARGIN);
+	ret = mt7915_mcu_set_wtbl_pn(dev, wcid, pn + MT7915_WDS_PN_MARGIN);
+	if (ret)
+		return ret;
+
+	ieee80211_iter_keys(hw, vif, mt7915_sta_wds_key_iter, &kd);
+
+	return kd.ret;
 }
 
 static void mt7915_sta_wed_set_4addr(struct ieee80211_hw *hw,

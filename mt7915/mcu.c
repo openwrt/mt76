@@ -2144,9 +2144,7 @@ out:
 	if (conn_state == CONN_STATE_DISCONNECT)
 		return 0;
 
-	mt7915_mcu_add_group(dev, vif, wcid);
-
-	return 0;
+	return mt7915_mcu_add_group(dev, vif, wcid);
 }
 
 int mt7915_mcu_wed_enable_rx_stats(struct mt7915_dev *dev)

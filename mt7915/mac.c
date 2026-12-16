@@ -126,6 +126,10 @@ static void mt7915_mac_sta_poll(struct mt7915_dev *dev)
 		spin_unlock_bh(&dev->mt76.sta_poll_lock);
 
 		idx = msta->wcid.idx;
+		if (msta->airtime_idx != idx) {
+			msta->airtime_idx = idx;
+			memset(msta->airtime_ac, 0, sizeof(msta->airtime_ac));
+		}
 
 		/* refresh peer's airtime reporting */
 		addr = mt7915_mac_wtbl_lmac_addr(dev, idx, 20);

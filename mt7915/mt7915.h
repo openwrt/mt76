@@ -151,6 +151,7 @@ struct mt7915_sta {
 
 	struct list_head rc_list;
 	u32 airtime_ac[8];
+	u16 airtime_idx;
 
 	int ack_signal;
 	struct ewma_avg_signal avg_ack_signal;
