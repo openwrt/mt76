@@ -2875,6 +2875,8 @@ mt7996_mac_full_reset(struct mt7996_dev *dev)
 		list_del_init(&flow->list);
 	}
 	dev->twt.table_mask = 0;
+	dev->twt.rtwt_mark = 0;
+	memset(dev->twt.btwt_mark, 0, sizeof(dev->twt.btwt_mark));
 	dev->twt.n_agrt = 0;
 	dev->twt.btwt_mask = 0;
 	memset(dev->epcs_slot, 0, sizeof(dev->epcs_slot));
@@ -3713,6 +3715,40 @@ mt7996_mac_twt_param_equal(struct mt7996_sta_link *msta_link,
 	return false;
 }
 
+static int
+mt7996_mac_twt_table_id(struct mt7996_dev *dev, struct mt7996_vif_link *link,
+			struct mt7996_sta_link *msta_link)
+{
+	int i, rank, best = -ENOSPC, best_rank = 3;
+	u32 sched_ids = 0, member_ids = 0;
+
+	for (i = 0; i < ARRAY_SIZE(dev->twt.btwt); i++) {
+		if (!(dev->twt.btwt_mask & BIT(i)) ||
+		    dev->twt.btwt[i].link != link)
+			continue;
+
+		sched_ids |= BIT(dev->twt.btwt[i].id);
+		if (msta_link->twt.btwt_mask & BIT(i))
+			member_ids |= BIT(dev->twt.btwt[i].id);
+	}
+
+	for (i = 0; i < MT7996_MAX_TWT_AGRT; i++) {
+		u8 id = dev->twt.btwt_mark[i];
+
+		if ((dev->twt.table_mask | dev->twt.rtwt_mark) & BIT(i))
+			continue;
+
+		rank = !id ? 0 : !(sched_ids & BIT(id)) ? 1 :
+		       !(member_ids & BIT(id)) ? 2 : 3;
+		if (rank < best_rank) {
+			best_rank = rank;
+			best = i;
+		}
+	}
+
+	return best;
+}
+
 void mt7996_mac_add_twt_setup(struct ieee80211_hw *hw,
 			      struct ieee80211_sta *sta,
 			      struct ieee80211_twt_setup *twt)
@@ -3728,6 +3764,7 @@ void mt7996_mac_add_twt_setup(struct ieee80211_hw *hw,
 	struct mt7996_vif_link *link;
 	struct ieee80211_vif *vif;
 	u8 flowid, table_id, exp;
+	int ret;
 
 	/* the firmware does not support iTWT agreements with MLD peers, and
 	 * driver TWT state is only tracked on the default link
@@ -3761,12 +3798,16 @@ void mt7996_mac_add_twt_setup(struct ieee80211_hw *hw,
 	if (mt7996_mac_twt_param_equal(msta_link, twt_agrt))
 		goto unlock;
 
+	ret = mt7996_mac_twt_table_id(dev, link, msta_link);
+	if (ret < 0)
+		goto unlock;
+
+	table_id = ret;
 	flowid = ffs(~msta_link->twt.flowid_mask) - 1;
 	twt_agrt->req_type &= ~cpu_to_le16(IEEE80211_TWT_REQTYPE_FLOWID);
 	twt_agrt->req_type |= le16_encode_bits(flowid,
 					       IEEE80211_TWT_REQTYPE_FLOWID);
 
-	table_id = ffs(~dev->twt.table_mask) - 1;
 	exp = FIELD_GET(IEEE80211_TWT_REQTYPE_WAKE_INT_EXP, req_type);
 	sta_setup_cmd = FIELD_GET(IEEE80211_TWT_REQTYPE_SETUP_CMD, req_type);
 
@@ -3990,7 +4031,7 @@ int mt7996_mac_btwt_sta_add(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 	struct mt7996_vif_link *link;
 	struct mt7996_btwt *btwt;
 	u8 table_id, bit;
-	int ret;
+	int i, ret;
 
 	mutex_lock(&dev->mt76.mutex);
 
@@ -4005,6 +4046,15 @@ int mt7996_mac_btwt_sta_add(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 	ret = 0;
 	if (!id)
 		goto out;
+
+	for (i = 0; i < ARRAY_SIZE(msta_link->twt.flow); i++) {
+		if (!(msta_link->twt.flowid_mask & BIT(i)) ||
+		    dev->twt.btwt_mark[msta_link->twt.flow[i].table_id] != id)
+			continue;
+
+		ret = -EBUSY;
+		goto out;
+	}
 
 	/* the firmware keeps the low octet of the wcid of a member */
 	if (msta_link->wcid.idx > 255) {
@@ -4041,6 +4091,10 @@ int mt7996_mac_btwt_sta_add(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 	}
 
 	dev->twt.table_mask |= BIT(table_id);
+	dev->twt.btwt_mark[table_id] = id;
+	dev->twt.rtwt_mark &= ~BIT(table_id);
+	if (btwt->restricted)
+		dev->twt.rtwt_mark |= BIT(table_id);
 	dev->twt.n_agrt++;
 
 out:

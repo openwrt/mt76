@@ -797,6 +797,8 @@ struct mt7996_dev {
 
 	struct {
 		u16 table_mask;
+		u16 rtwt_mark;
+		u8 btwt_mark[MT7996_MAX_TWT_AGRT];
 		u8 n_agrt;
 		u8 btwt_mask;
 		struct mt7996_btwt btwt[MT7996_MAX_BTWT_AGRT];
