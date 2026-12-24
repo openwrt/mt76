@@ -3177,6 +3177,56 @@ static void mt7925_stop(struct ieee80211_hw *hw, bool suspend)
 	wiphy_work_cancel(hw->wiphy, &dev->reset_vif_work);
 }
 
+static u64 mt7925_get_tsf(struct ieee80211_hw *hw, struct ieee80211_vif *vif)
+{
+	struct mt792x_vif *mvif = (struct mt792x_vif *)vif->drv_priv;
+	struct mt792x_dev *dev = mt792x_hw_dev(hw);
+	u8 omac_idx = mvif->bss_conf.mt76.omac_idx;
+	union {
+		u64 t64;
+		u32 t32[2];
+	} tsf;
+	u16 n;
+
+	mt792x_mutex_acquire(dev);
+
+	n = omac_idx > HW_BSSID_MAX ? HW_BSSID_0 : omac_idx;
+	/* TSF software read */
+	mt76_rmw(dev, MT7925_LPON_TCR(0, n), MT_LPON_TCR_SW_MODE,
+		 MT_LPON_TCR_SW_READ);
+	tsf.t32[0] = mt76_rr(dev, MT7925_LPON_UTTR0(0));
+	tsf.t32[1] = mt76_rr(dev, MT7925_LPON_UTTR1(0));
+
+	mt792x_mutex_release(dev);
+
+	return tsf.t64;
+}
+
+static void mt7925_set_tsf(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
+			   u64 timestamp)
+{
+	struct mt792x_vif *mvif = (struct mt792x_vif *)vif->drv_priv;
+	struct mt792x_dev *dev = mt792x_hw_dev(hw);
+	u8 omac_idx = mvif->bss_conf.mt76.omac_idx;
+	union {
+		u64 t64;
+		u32 t32[2];
+	} tsf = { .t64 = timestamp, };
+	u16 n;
+
+	mt792x_mutex_acquire(dev);
+
+	n = omac_idx > HW_BSSID_MAX ? HW_BSSID_0 : omac_idx;
+	mt76_wr(dev, MT7925_LPON_UTTR0(0), tsf.t32[0]);
+	mt76_wr(dev, MT7925_LPON_UTTR1(0), tsf.t32[1]);
+	/* TSF software overwrite */
+	mt76_rmw(dev, MT7925_LPON_TCR(0, n), MT_LPON_TCR_SW_MODE,
+		 MT_LPON_TCR_SW_WRITE);
+	mt76_clear(dev, MT7925_LPON_TCR(0, n), MT_LPON_TCR_SW_MODE);
+
+	mt792x_mutex_release(dev);
+}
+
 const struct ieee80211_ops mt7925_ops = {
 	.tx = mt792x_tx,
 	.start = mt7925_start,
@@ -3205,8 +3255,8 @@ const struct ieee80211_ops mt7925_ops = {
 	.get_et_sset_count = mt792x_get_et_sset_count,
 	.get_et_strings = mt792x_get_et_strings,
 	.get_et_stats = mt792x_get_et_stats,
-	.get_tsf = mt792x_get_tsf,
-	.set_tsf = mt792x_set_tsf,
+	.get_tsf = mt7925_get_tsf,
+	.set_tsf = mt7925_set_tsf,
 	.get_survey = mt76_get_survey,
 	.get_antenna = mt76_get_antenna,
 	.set_antenna = mt7925_set_antenna,

@@ -6,6 +6,10 @@
 
 #include "../mt792x_regs.h"
 
+#define MT7925_LPON_UTTR0(_band)	MT_WF_LPON(_band, 0x360)
+#define MT7925_LPON_UTTR1(_band)	MT_WF_LPON(_band, 0x364)
+#define MT7925_LPON_TCR(_band, n)	MT_WF_LPON(_band, 0x0a8 + (((n) * 4) << 4))
+
 #define MT_MDP_BASE			0x820cc800
 #define MT_MDP(ofs)			(MT_MDP_BASE + (ofs))
 
