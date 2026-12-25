@@ -170,6 +170,9 @@ static void mt7915_mac_sta_poll(struct mt7915_dev *dev)
 			u32 rx_cur = rx_time[queue];
 			u8 tid = ac_to_tid[i];
 
+			msta->scs_air[0] += tx_cur;
+			msta->scs_air[1] += rx_cur;
+
 			if (!tx_cur && !rx_cur)
 				continue;
 
@@ -2144,6 +2147,11 @@ void mt7915_mac_work(struct work_struct *work)
 	mutex_lock(&mphy->dev->mutex);
 
 	mt76_update_survey(mphy);
+	if (++phy->scs_tick == 10) {
+		phy->scs_tick = 0;
+		mt7915_scs_update(phy);
+	}
+
 	if (++mphy->mac_work_count == 5) {
 		mphy->mac_work_count = 0;
 

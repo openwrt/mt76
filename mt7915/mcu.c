@@ -39,6 +39,10 @@ static bool sr_scene_detect = true;
 module_param(sr_scene_detect, bool, 0644);
 MODULE_PARM_DESC(sr_scene_detect, "Enable firmware scene detection algorithm");
 
+static bool scs = true;
+module_param(scs, bool, 0644);
+MODULE_PARM_DESC(scs, "Enable firmware Smart Carrier Sense (adaptive CCA/PD threshold; not on mt7915)");
+
 static u8
 mt7915_mcu_get_sta_nss(u16 mcs_map)
 {
@@ -2488,6 +2492,154 @@ int mt7915_mcu_set_muru_ctrl(struct mt7915_dev *dev, u32 cmd, u32 val)
 
 	return mt76_mcu_send_msg(&dev->mt76, MCU_EXT_CMD(MURU_CTRL), &req,
 				 sizeof(req), false);
+}
+
+struct mt7915_scs_iter {
+	struct mt7915_phy *phy;
+	u32 tx_us, rx_us, etput;
+	u16 active;
+	s8 min_rssi;
+};
+
+static void mt7915_scs_sta_iter(void *data, struct ieee80211_sta *sta)
+{
+	struct mt7915_scs_iter *it = data;
+	struct mt7915_sta *msta = (struct mt7915_sta *)sta->drv_priv;
+	u32 tx, rx, bitrate;
+	u64 bytes;
+	int rssi;
+
+	if (!msta->vif || msta->vif->phy != it->phy)
+		return;
+
+	tx = msta->scs_air[0] - msta->scs_air_last[0];
+	rx = msta->scs_air[1] - msta->scs_air_last[1];
+	msta->scs_air_last[0] = msta->scs_air[0];
+	msta->scs_air_last[1] = msta->scs_air[1];
+
+	rssi = -(int)ewma_signal_read(&msta->wcid.rssi);
+	if (rssi < 0 && rssi < it->min_rssi)
+		it->min_rssi = rssi;
+
+	it->tx_us += tx;
+	it->rx_us += rx;
+
+	bitrate = cfg80211_calculate_bitrate(&msta->wcid.rate); /* 100 kbps */
+	if (!bitrate)
+		return;
+
+	/* airtime(us) * rate(100kbps) / 80 = bytes/s at PHY rate; ~60% goodput */
+	bytes = div_u64((u64)(tx + rx) * bitrate * 3, 80 * 5);
+	if (bytes > 250000) {	/* same "active STA" threshold as the vendor */
+		it->active++;
+		it->etput += bytes >> 17;	/* ~Mbit/s */
+	}
+}
+
+/* Smart Carrier Sense is run by the firmware; the host only has to enable it
+ * and feed it once a second with the load seen on the band, as the vendor
+ * driver does.
+ */
+int mt7915_mcu_scs_enable(struct mt7915_phy *phy, bool enable)
+{
+	struct mt7915_dev *dev = phy->dev;
+	struct {
+		u8 band_idx;
+		u8 __rsv[3];
+
+		__le16 tag;
+		__le16 len;
+		u8 enable;
+		u8 __rsv2[3];
+	} __packed req = {
+		.band_idx = phy->mt76->band_idx,
+		.tag = cpu_to_le16(UNI_SCS_ENABLE),
+		.len = cpu_to_le16(sizeof(req) - 4),
+		.enable = enable,
+	};
+	int ret;
+
+	if (is_mt7915(&dev->mt76))
+		return 0;
+
+	ret = mt76_mcu_send_msg(&dev->mt76, MCU_WM_UNI_CMD(SCS), &req,
+				sizeof(req), false);
+	if (!ret)
+		phy->scs_enabled = enable;
+
+	return ret;
+}
+
+static int mt7915_mcu_scs_send_data(struct mt7915_phy *phy, u16 active,
+				    u16 etput, bool rx_only, bool pd_reset,
+				    s8 min_rssi)
+{
+	struct mt7915_dev *dev = phy->dev;
+	struct {
+		u8 band_idx;
+		u8 __rsv[3];
+
+		__le16 tag;
+		__le16 len;
+		__le16 active_sta;
+		__le16 etput;
+		u8 rx_only;
+		u8 pd_reset;
+		s8 min_rssi;
+		u8 __rsv2;
+	} __packed req = {
+		.band_idx = phy->mt76->band_idx,
+		.tag = cpu_to_le16(UNI_SCS_SEND_DATA),
+		.len = cpu_to_le16(sizeof(req) - 4),
+		.active_sta = cpu_to_le16(active),
+		.etput = cpu_to_le16(etput),
+		.rx_only = rx_only,
+		.pd_reset = pd_reset,
+		.min_rssi = min_rssi,
+	};
+
+	return mt76_mcu_send_msg(&dev->mt76, MCU_WM_UNI_CMD(SCS), &req,
+				 sizeof(req), false);
+}
+
+void mt7915_scs_init(struct mt7915_phy *phy)
+{
+	if (!scs || is_mt7915(&phy->dev->mt76))
+		return;
+
+	if (mt7915_mcu_scs_enable(phy, true))
+		dev_warn(phy->dev->mt76.dev, "failed to enable SCS\n");
+}
+
+void mt7915_scs_update(struct mt7915_phy *phy)
+{
+	struct mt7915_scs_iter it = {
+		.phy = phy,
+		.min_rssi = 0,
+	};
+	bool rx_only, pd_reset;
+
+	if (!phy->scs_enabled)
+		return;
+
+	ieee80211_iterate_stations_atomic(phy->mt76->hw,
+					  mt7915_scs_sta_iter, &it);
+
+	/* the algorithm does not apply when (almost) only receiving */
+	rx_only = it.tx_us * 9 < it.rx_us;
+	if (rx_only) {
+		it.active = 0;
+		it.etput = 0;
+	}
+	pd_reset = !it.active;
+
+	phy->scs_last.active_sta = it.active;
+	phy->scs_last.etput = min_t(u32, it.etput, U16_MAX);
+	phy->scs_last.min_rssi = it.min_rssi;
+	phy->scs_last.rx_only = rx_only;
+
+	mt7915_mcu_scs_send_data(phy, it.active, phy->scs_last.etput,
+				 rx_only, pd_reset, it.min_rssi);
 }
 
 static int
