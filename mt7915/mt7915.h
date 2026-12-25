@@ -337,6 +337,7 @@ struct mt7915_dev {
 	} twt;
 
 	bool vow_atf_en;
+	atomic_t wed_fwd[3];
 
 	struct reset_control *rstc;
 	void __iomem *dcm;

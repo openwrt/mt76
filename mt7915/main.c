@@ -1825,11 +1825,16 @@ mt7915_net_fill_forward_path(struct ieee80211_hw *hw,
 	struct mt7915_phy *phy = mt7915_hw_phy(hw);
 	struct mtk_wed_device *wed = &dev->mt76.mmio.wed;
 
-	if (!mtk_wed_device_active(wed))
+	if (!mtk_wed_device_active(wed)) {
+		atomic_inc(&dev->wed_fwd[1]);
 		return -ENODEV;
+	}
 
-	if (msta->wcid.idx > MT7915_WTBL_STA)
+	if (msta->wcid.idx > MT7915_WTBL_STA) {
+		atomic_inc(&dev->wed_fwd[2]);
 		return -EIO;
+	}
+	atomic_inc(&dev->wed_fwd[0]);
 
 	path->type = DEV_PATH_MTK_WDMA;
 	path->dev = ctx->dev;

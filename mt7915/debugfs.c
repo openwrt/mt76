@@ -220,6 +220,23 @@ static int mt7915_vow_atf_get(void *data, u64 *val)
 DEFINE_DEBUGFS_ATTRIBUTE(fops_vow_atf, mt7915_vow_atf_get, mt7915_vow_atf_set,
 			 "%lld\n");
 
+#ifdef CONFIG_NET_MEDIATEK_SOC_WED
+/* counters of net_fill_forward_path() outcomes: zero everywhere means mac80211
+ * never asked, i.e. no flow offload rule or 802.3 encap offload is disabled.
+ */
+static int mt7915_wed_fwd_path_show(struct seq_file *s, void *data)
+{
+	struct mt7915_dev *dev = dev_get_drvdata(s->private);
+
+	seq_printf(s, "ok: %u\nwed_inactive: %u\nwcid_out_of_range: %u\n",
+		   atomic_read(&dev->wed_fwd[0]),
+		   atomic_read(&dev->wed_fwd[1]),
+		   atomic_read(&dev->wed_fwd[2]));
+
+	return 0;
+}
+#endif
+
 static int
 mt7915_radar_trigger(void *data, u64 val)
 {
@@ -1292,6 +1309,11 @@ int mt7915_init_debugfs(struct mt7915_phy *phy)
 	debugfs_create_file("rf_regval", 0600, dir, dev, &fops_rf_regval);
 	if (!is_mt7915(&dev->mt76))
 		debugfs_create_file("vow_atf", 0600, dir, dev, &fops_vow_atf);
+#ifdef CONFIG_NET_MEDIATEK_SOC_WED
+	if (mtk_wed_device_active(&dev->mt76.mmio.wed))
+		debugfs_create_devm_seqfile(dev->mt76.dev, "wed_fwd_path", dir,
+					    mt7915_wed_fwd_path_show);
+#endif
 
 	if (!dev->dbdc_support || phy->mt76->band_idx) {
 		debugfs_create_u32("dfs_hw_pattern", 0400, dir,
