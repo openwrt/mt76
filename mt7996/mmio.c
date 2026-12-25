@@ -858,6 +858,11 @@ struct mt7996_dev *mt7996_mmio_probe(struct device *pdev,
 	struct mt76_dev *mdev;
 	int ret;
 
+	/* mt76_dev is the private area of the hw and the driver data of the
+	 * device, and debugfs reads the latter back as a struct mt7996_dev
+	 */
+	BUILD_BUG_ON(offsetof(struct mt7996_dev, mt76));
+
 	mdev = mt76_alloc_device(pdev, sizeof(*dev), &mt7996_ops, &drv_ops);
 	if (!mdev)
 		return ERR_PTR(-ENOMEM);
