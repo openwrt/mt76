@@ -151,6 +151,9 @@ struct mt7915_sta {
 
 	struct list_head rc_list;
 	u32 airtime_ac[8];
+	/* cumulative airtime (us) used by Smart Carrier Sense: tx, rx */
+	u32 scs_air[2];
+	u32 scs_air_last[2];
 
 	int ack_signal;
 	struct ewma_avg_signal avg_ack_signal;
@@ -210,6 +213,16 @@ struct mt7915_hif {
 struct mt7915_phy {
 	struct mt76_phy *mt76;
 	struct mt7915_dev *dev;
+
+	/* Smart Carrier Sense */
+	bool scs_enabled;
+	u8 scs_tick;
+	struct {
+		u16 active_sta;
+		u16 etput;
+		s8 min_rssi;
+		bool rx_only;
+	} scs_last;
 
 	struct ieee80211_sband_iftype_data iftype[NUM_NL80211_BANDS][NUM_NL80211_IFTYPES];
 
@@ -565,6 +578,9 @@ int mt7915_mcu_set_pulse_th(struct mt7915_dev *dev,
 int mt7915_mcu_set_radar_th(struct mt7915_dev *dev, int index,
 			    const struct mt7915_dfs_pattern *pattern);
 int mt7915_mcu_set_muru_ctrl(struct mt7915_dev *dev, u32 cmd, u32 val);
+int mt7915_mcu_scs_enable(struct mt7915_phy *phy, bool enable);
+void mt7915_scs_init(struct mt7915_phy *phy);
+void mt7915_scs_update(struct mt7915_phy *phy);
 int mt7915_mcu_apply_group_cal(struct mt7915_dev *dev);
 int mt7915_mcu_apply_tx_dpd(struct mt7915_phy *phy);
 int mt7915_mcu_get_chan_mib_info(struct mt7915_phy *phy, bool chan_switch);
