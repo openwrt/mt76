@@ -4845,7 +4845,7 @@ int mt7996_mcu_set_punct(struct mt7996_phy *phy)
 		.len = cpu_to_le16(sizeof(req) - 4),
 		.mgmt_mode = 1,
 		.band_idx = phy->mt76->band_idx,
-		.force_bitmap_ctrl = 2,
+		.force_bitmap_ctrl = chandef->punctured ? 2 : 0,
 		.bitmap = cpu_to_le16(chandef->punctured),
 	};
 
