@@ -1369,15 +1369,21 @@ static void mt7603_pse_reset(struct mt7603_dev *dev)
 
 void mt7603_mac_dma_start(struct mt7603_dev *dev)
 {
+	u32 burst = 3;
+
 	mt7603_mac_start(dev);
 
 	wait_for_wpdma(dev);
 	usleep_range(50, 100);
 
-	mt76_set(dev, MT_WPDMA_GLO_CFG,
+	/* MT7628 PSE to host transfers can stall with larger bursts */
+	if (is_mt7628(dev))
+		burst = 0;
+
+	mt76_rmw(dev, MT_WPDMA_GLO_CFG, MT_WPDMA_GLO_CFG_DMA_BURST_SIZE,
 		 (MT_WPDMA_GLO_CFG_TX_DMA_EN |
 		  MT_WPDMA_GLO_CFG_RX_DMA_EN |
-		  FIELD_PREP(MT_WPDMA_GLO_CFG_DMA_BURST_SIZE, 3) |
+		  FIELD_PREP(MT_WPDMA_GLO_CFG_DMA_BURST_SIZE, burst) |
 		  MT_WPDMA_GLO_CFG_TX_WRITEBACK_DONE));
 
 	mt7603_irq_enable(dev, MT_INT_RX_DONE_ALL | MT_INT_TX_DONE_ALL);
