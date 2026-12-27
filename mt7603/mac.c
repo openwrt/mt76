@@ -1399,6 +1399,9 @@ void mt7603_mac_start(struct mt7603_dev *dev)
 
 void mt7603_mac_stop(struct mt7603_dev *dev)
 {
+	dev->rx0_stall_check = 0;
+	dev->rx_dma_idx = ~0;
+
 	mt76_set(dev, MT_ARB_SCR,
 		 MT_ARB_SCR_TX_DISABLE | MT_ARB_SCR_RX_DISABLE);
 	mt76_wr(dev, MT_WF_ARB_TX_START_0, 0);
@@ -1495,6 +1498,7 @@ static void mt7603_mac_watchdog_reset(struct mt7603_dev *dev)
 	if (dev->failed_pse_reset_attempts ||
 	    dev->cur_reset_cause == RESET_CAUSE_BCAST_TXS_TIMEOUT ||
 	    dev->cur_reset_cause == RESET_CAUSE_RX_PSE_BUSY ||
+	    dev->cur_reset_cause == RESET_CAUSE_RX0_STALL ||
 	    dev->cur_reset_cause == RESET_CAUSE_MCU_HANG)
 		mt7603_pse_reset(dev);
 
@@ -1588,6 +1592,42 @@ static bool mt7603_tx_hang(struct mt7603_dev *dev)
 	}
 
 	return i < 4;
+}
+
+static bool mt7603_rx0_stalled(struct mt7603_dev *dev)
+{
+	struct mt76_queue *q = &dev->mt76.q_rx[MT_RXQ_MAIN];
+	int polls = atomic_read(&dev->rx0_polls);
+	u32 idx = readl(&q->regs->dma_idx);
+	bool moved = polls != dev->rx0_last_polls || idx != dev->rx_dma_idx;
+
+	dev->rx0_last_polls = polls;
+	dev->rx_dma_idx = idx;
+
+	if (moved || idx >= MT7603_RX_RING_SIZE ||
+	    !test_bit(MT76_STATE_RUNNING, &dev->mphy.state) ||
+	    test_bit(MT76_RESET, &dev->mphy.state) || dev->mphy.offchannel ||
+	    (mt76_rr(dev, MT_ARB_SCR) &
+	     (MT_ARB_SCR_RX_DISABLE | MT_ARB_SCR_TX_DISABLE)) ||
+	    !(mt76_rr(dev, MT_WPDMA_GLO_CFG) & MT_WPDMA_GLO_CFG_RX_DMA_EN))
+		return false;
+
+	/* Require a backlog and outstanding TX page use. */
+	if (mt76_get_field(dev, MT_FC_SP2_Q0Q1, MT_FC_SP2_Q0Q1_SRC_COUNT_Q0) <
+	    MT7603_RX0_STALL_PAGES ||
+	    mt76_get_field(dev, MT_FC_RSV_COUNT_0, MT_FC_RSV_COUNT_0_P0) >=
+	    mt76_get_field(dev, MT_PSE_FC_P0, MT_PSE_FC_P0_MAX_QUOTA))
+		return false;
+
+	/* All 127 buffers posted. A full lap requires NAPI to refill. */
+	if (readl(&q->regs->cpu_idx) != ((idx - 1) & (MT7603_RX_RING_SIZE - 1)))
+		return false;
+
+	return (mt76_rr(dev, MT_INT_MASK_CSR) & MT_INT_RX_DONE(0)) &&
+	       !(mt76_rr(dev, MT_INT_SOURCE_CSR) & MT_INT_RX_DONE(0)) &&
+	       !test_bit(NAPI_STATE_SCHED, &dev->mt76.napi[0].state) &&
+	       readl(&q->regs->dma_idx) == idx &&
+	       atomic_read(&dev->rx0_polls) == polls;
 }
 
 static bool mt7603_rx_pse_busy(struct mt7603_dev *dev)
@@ -1944,6 +1984,11 @@ void mt7603_mac_work(struct work_struct *work)
 				  RESET_CAUSE_MCU_HANG,
 				  MT7603_WATCHDOG_TIMEOUT,
 				  NULL) ||
+	    (is_mt7628(dev) &&
+	     mt7603_watchdog_check(dev, &dev->rx0_stall_check,
+				   RESET_CAUSE_RX0_STALL,
+				   MT7603_RX0_STALL_TIMEOUT,
+				   mt7603_rx0_stalled)) ||
 	    dev->failed_pse_reset_attempts) {
 		dev->beacon_check = 0;
 		dev->tx_dma_check = 0;
@@ -1951,6 +1996,7 @@ void mt7603_mac_work(struct work_struct *work)
 		dev->rx_dma_check = 0;
 		dev->rx_pse_check = 0;
 		dev->mcu_hang = 0;
+		dev->rx0_stall_check = 0;
 		dev->rx_dma_idx = ~0;
 		memset(dev->tx_dma_idx, 0xff, sizeof(dev->tx_dma_idx));
 		reset = true;
