@@ -1494,7 +1494,8 @@ static void mt7603_mac_watchdog_reset(struct mt7603_dev *dev)
 
 	if (dev->failed_pse_reset_attempts ||
 	    dev->cur_reset_cause == RESET_CAUSE_BCAST_TXS_TIMEOUT ||
-	    dev->cur_reset_cause == RESET_CAUSE_RX_PSE_BUSY)
+	    dev->cur_reset_cause == RESET_CAUSE_RX_PSE_BUSY ||
+	    dev->cur_reset_cause == RESET_CAUSE_MCU_HANG)
 		mt7603_pse_reset(dev);
 
 	if (!dev->failed_pse_reset_attempts) {
