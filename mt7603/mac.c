@@ -372,8 +372,7 @@ void mt7603_wtbl_update_cap(struct mt7603_dev *dev, struct ieee80211_sta *sta)
 	val &= MT_WTBL1_W2_KEY_TYPE | MT_WTBL1_W2_ADMISSION_CONTROL;
 	val |= FIELD_PREP(MT_WTBL1_W2_AMPDU_FACTOR,
 			  sta->deflink.ht_cap.ampdu_factor) |
-	       FIELD_PREP(MT_WTBL1_W2_MPDU_DENSITY,
-			  sta->deflink.ht_cap.ampdu_density) |
+	       FIELD_PREP(MT_WTBL1_W2_MPDU_DENSITY, ampdu_density) |
 	       MT_WTBL1_W2_TXS_BAF_REPORT;
 
 	if (sta->deflink.ht_cap.cap)
