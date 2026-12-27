@@ -7,6 +7,9 @@ void mt7603_rx_poll_complete(struct mt76_dev *mdev, enum mt76_rxq_id q)
 {
 	struct mt7603_dev *dev = container_of(mdev, struct mt7603_dev, mt76);
 
+	if (q == MT_RXQ_MAIN && is_mt7628(dev))
+		atomic_inc(&dev->rx0_polls);
+
 	mt7603_irq_enable(dev, MT_INT_RX_DONE(q));
 }
 

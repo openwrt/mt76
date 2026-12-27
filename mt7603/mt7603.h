@@ -33,6 +33,8 @@
 
 #define MT7603_WATCHDOG_TIME		100 /* ms */
 #define MT7603_WATCHDOG_TIMEOUT		10 /* number of checks */
+#define MT7603_RX0_STALL_TIMEOUT	5 /* number of checks */
+#define MT7603_RX0_STALL_PAGES		16
 #define MT7603_WATCHDOG_BCAST_TIMEOUT	100 /* number of beacon intervals */
 
 /* mt76_tx_status_skb_add() never returns MT_PACKET_ID_MASK */
@@ -103,6 +105,7 @@ enum mt7603_reset_cause {
 	RESET_CAUSE_MCU_HANG,
 	RESET_CAUSE_RESET_FAILED,
 	RESET_CAUSE_BCAST_TXS_TIMEOUT,
+	RESET_CAUSE_RX0_STALL,
 	__RESET_CAUSE_MAX
 };
 
@@ -161,6 +164,9 @@ struct mt7603_dev {
 
 	u16 tx_dma_idx[4];
 	u16 rx_dma_idx;
+	atomic_t rx0_polls;
+	int rx0_last_polls;
+	u8 rx0_stall_check;
 
 	u32 reset_test;
 
