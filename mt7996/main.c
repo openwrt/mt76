@@ -2208,7 +2208,8 @@ static void mt7996_tx(struct ieee80211_hw *hw,
 		link_id = deflink_id;
 
 	if (vif && ieee80211_vif_is_mld(vif) &&
-	    !(info->flags & IEEE80211_TX_CTL_HW_80211_ENCAP)) {
+	    !(info->flags & IEEE80211_TX_CTL_HW_80211_ENCAP) &&
+	    !(info->control.hw_key && skb->protocol == cpu_to_be16(ETH_P_PAE))) {
 		struct ieee80211_bss_conf *link_conf;
 
 		if (msta) {
