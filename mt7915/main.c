@@ -848,6 +848,14 @@ int mt7915_mac_sta_add(struct mt76_dev *mdev, struct ieee80211_vif *vif,
 	mt7915_mac_wtbl_update(dev, idx,
 			       MT_WTBL_UPDATE_ADM_COUNT_CLEAR);
 	mt7915_mcu_add_sta(dev, vif, sta, CONN_STATE_DISCONNECT, true);
+
+	/* The station may still be associated with another AP interface of the
+	 * device. The RX search takes the lower wlan index, so keep this entry
+	 * out of it until the association, which writes the entry again.
+	 */
+	if (vif->type == NL80211_IFTYPE_AP)
+		mt7915_mcu_set_wtbl_rx(dev, &msta->wcid, false);
+
 	mt7915_sta_vow_init(dev, msta);
 
 	return 0;
@@ -947,6 +955,10 @@ mt7915_rx_off_other_sta(struct mt7915_dev *dev, struct ieee80211_vif *vif,
 		if (other_vif->type != NL80211_IFTYPE_AP)
 			continue;
 
+		/* not associated: already out of the search, and stays out */
+		if (!other_msta->wcid.sta)
+			continue;
+
 		if (!mt7915_mcu_set_wtbl_rx(dev, &other_msta->wcid, false))
 			other_msta->rx_off_owner = msta;
 	}
@@ -1026,6 +1038,9 @@ int mt7915_mac_sta_event(struct mt76_dev *mdev, struct ieee80211_vif *vif,
 		mutex_unlock(&dev->mt76.mutex);
 
 		mt7915_mcu_add_sta(dev, vif, sta, CONN_STATE_DISCONNECT, false);
+		if (vif->type == NL80211_IFTYPE_AP)
+			mt7915_mcu_set_wtbl_rx(dev, &msta->wcid, false);
+		msta->rx_off_owner = NULL;
 		if (msta->conn_state == CONN_STATE_CONNECT) {
 			mutex_lock(&dev->mt76.mutex);
 			mt7915_rx_restore_other_sta(dev, msta);
