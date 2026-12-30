@@ -16,6 +16,27 @@ static const struct pci_device_id mt76x2e_device_table[] = {
 	{ },
 };
 
+/* Behind an MT7628 PCIe host the MT7612E stops both its TX and RX DMA after
+ * it was sent TX frames of about 3400 bytes, which only A-MSDUs reach. Frames
+ * of 3328 bytes (TXWI and 802.11 frame) work. The value leaves room for an
+ * A-MSDU of two full-size subframes and for the bytes that mac80211 and mt76
+ * add after the length check.
+ */
+#define MT76X2E_MAX_AMSDU_LEN	3072
+
+static int
+mt76x2e_sta_add(struct mt76_dev *mdev, struct ieee80211_vif *vif,
+		struct ieee80211_sta *sta)
+{
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(sta->deflink.agg.max_tid_amsdu_len); i++)
+		sta->deflink.agg.max_tid_amsdu_len[i] = MT76X2E_MAX_AMSDU_LEN;
+	ieee80211_sta_recalc_aggregates(sta);
+
+	return mt76x02_sta_add(mdev, vif, sta);
+}
+
 static int
 mt76x2e_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 {
@@ -33,7 +54,7 @@ mt76x2e_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 		.rx_skb = mt76x02_queue_rx_skb,
 		.rx_poll_complete = mt76x02_rx_poll_complete,
 		.sta_ps = mt76x02_sta_ps,
-		.sta_add = mt76x02_sta_add,
+		.sta_add = mt76x2e_sta_add,
 		.sta_remove = mt76x02_sta_remove,
 	};
 	struct mt76x02_dev *dev;
