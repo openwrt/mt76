@@ -2,6 +2,7 @@
 /* Copyright (C) 2020 MediaTek Inc. */
 
 #include <linux/relay.h>
+#include <linux/vmalloc.h>
 #include "mt7915.h"
 #include "eeprom.h"
 #include "mcu.h"
@@ -1256,6 +1257,82 @@ mt7915_rf_regval_set(void *data, u64 val)
 DEFINE_DEBUGFS_ATTRIBUTE(fops_rf_regval, mt7915_rf_regval_get,
 			 mt7915_rf_regval_set, "0x%08llx\n");
 
+/* Capture one window of raw IQ samples on the operating channel. The
+ * firmware fills two 32 KiB banks with 32 bit words, I in bits [29:16]
+ * and Q in bits [13:0], sampled at twice the channel bandwidth. How the
+ * rx paths are spread over the banks depends on the band, sorting that
+ * out is left to userspace.
+ */
+static int
+mt7915_icap_open(struct inode *inode, struct file *file)
+{
+	struct mt7915_phy *phy = inode->i_private;
+	struct mt7915_dev *dev = phy->dev;
+	u32 mask = MT_WF_ICAP_CTRL_EN | MT_WF_ICAP_CTRL_TRIGGER;
+	void *buf;
+	int ret;
+
+	if (!test_bit(MT76_STATE_RUNNING, &phy->mt76->state))
+		return -ENETDOWN;
+
+	buf = vmalloc(MT_ICAP_SRAM_SIZE);
+	if (!buf)
+		return -ENOMEM;
+
+	mutex_lock(&dev->mt76.mutex);
+
+	ret = mt7915_mcu_set_icap(phy, true);
+	if (ret)
+		goto out;
+
+	if (!mt76_poll_msec(dev, MT_WF_ICAP_CTRL, mask, MT_WF_ICAP_CTRL_EN,
+			    100))
+		ret = -ETIMEDOUT;
+
+	mt7915_mcu_set_icap(phy, false);
+	mt76_clear(dev, MT_WF_ICAP_CTRL, mask);
+
+	if (!ret)
+		mt7915_memcpy_fromio(dev, buf, MT_ICAP_SRAM_BASE,
+				     MT_ICAP_SRAM_SIZE);
+
+out:
+	mutex_unlock(&dev->mt76.mutex);
+
+	if (ret) {
+		vfree(buf);
+		return ret;
+	}
+
+	file->private_data = buf;
+
+	return 0;
+}
+
+static ssize_t
+mt7915_icap_read(struct file *file, char __user *user_buf, size_t count,
+		 loff_t *ppos)
+{
+	return simple_read_from_buffer(user_buf, count, ppos,
+				       file->private_data, MT_ICAP_SRAM_SIZE);
+}
+
+static int
+mt7915_icap_release(struct inode *inode, struct file *file)
+{
+	vfree(file->private_data);
+
+	return 0;
+}
+
+static const struct file_operations mt7915_icap_fops = {
+	.open = mt7915_icap_open,
+	.read = mt7915_icap_read,
+	.release = mt7915_icap_release,
+	.llseek = default_llseek,
+	.owner = THIS_MODULE,
+};
+
 int mt7915_init_debugfs(struct mt7915_phy *phy)
 {
 	struct mt7915_dev *dev = phy->dev;
@@ -1290,6 +1367,8 @@ int mt7915_init_debugfs(struct mt7915_phy *phy)
 	debugfs_create_devm_seqfile(dev->mt76.dev, "twt_stats", dir,
 				    mt7915_twt_stats);
 	debugfs_create_file("rf_regval", 0600, dir, dev, &fops_rf_regval);
+	if (is_mt798x(&dev->mt76))
+		debugfs_create_file("icap", 0400, dir, phy, &mt7915_icap_fops);
 	if (!is_mt7915(&dev->mt76))
 		debugfs_create_file("vow_atf", 0600, dir, dev, &fops_vow_atf);
 

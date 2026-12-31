@@ -1220,6 +1220,17 @@ enum offs_rev {
 #define MT_WF_PHY_TPC_CTRL_STAT_MT7916(_phy)	MT_WF_PHY(0xe7a0 + ((_phy) << 20))
 #define MT_WF_PHY_TPC_POWER			GENMASK(15, 8)
 
+/* ICAP */
+#define MT_WF_ICAP_BASE			0x80023000
+#define MT_WF_ICAP(ofs)			(MT_WF_ICAP_BASE + (ofs))
+
+#define MT_WF_ICAP_CTRL			MT_WF_ICAP(0x090)
+#define MT_WF_ICAP_CTRL_EN		BIT(0)
+#define MT_WF_ICAP_CTRL_TRIGGER		BIT(1)
+
+#define MT_ICAP_SRAM_BASE		0x00400000
+#define MT_ICAP_SRAM_SIZE		0x10000
+
 #define MT_MCU_WM_CIRQ_BASE			0x89010000
 #define MT_MCU_WM_CIRQ(ofs)			(MT_MCU_WM_CIRQ_BASE + (ofs))
 #define MT_MCU_WM_CIRQ_IRQ_MASK_CLR_ADDR	MT_MCU_WM_CIRQ(0x80)

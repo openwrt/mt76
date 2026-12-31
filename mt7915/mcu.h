@@ -198,6 +198,42 @@ struct mt7915_mcu_mib {
 	__le64 data;
 } __packed;
 
+#define MT7915_ICAP_NODE		0x00204000
+#define MT7915_ICAP_LEN			4096
+
+struct mt7915_icap_req {
+	__le32 func_idx;
+	__le32 enable;
+	__le32 ring;
+	__le32 trigger_event;
+	__le32 node;
+	__le32 len;
+	__le32 stop_cycle;
+	__le32 mac_trigger;
+	__le32 addr_lsb;
+	__le32 addr_msb;
+	__le32 band_idx;
+	__le32 bw;
+	__le32 bit_width;
+	__le32 arch;
+	__le32 phy_idx;
+	__le32 emi_start;
+	__le32 emi_end;
+	__le32 emi_msb;
+	__le32 src;
+	__le32 path;
+	__le32 rx_gain;
+	u8 rsv[4];
+} __packed;
+
+enum {
+	ICAP_BW_20,
+	ICAP_BW_40,
+	ICAP_BW_80,
+	ICAP_BW_8080,
+	ICAP_BW_160,
+};
+
 enum mt7915_chan_mib_offs {
 	/* mt7915 */
 	MIB_TX_TIME = 81,
