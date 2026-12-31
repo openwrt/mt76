@@ -619,7 +619,8 @@ void mt76_connac2_mac_write_txwi(struct mt76_dev *dev, __le32 *txwi,
 		 * mt76_connac2_mac_tx_rate_val(), so monitor injection cannot
 		 * select the modulation or channel width.
 		 */
-		if (info->control.rates[0].idx >= 0 &&
+		if ((info->flags & IEEE80211_TX_CTL_INJECTED) &&
+		    info->control.rates[0].idx >= 0 &&
 		    (info->control.rates[0].flags &
 		     (IEEE80211_TX_RC_MCS | IEEE80211_TX_RC_VHT_MCS))) {
 			struct ieee80211_tx_rate *tr = &info->control.rates[0];
