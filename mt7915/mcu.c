@@ -4532,3 +4532,41 @@ int mt7915_mcu_rf_regval(struct mt7915_dev *dev, u32 regidx, u32 *val, bool set)
 
 	return 0;
 }
+
+int mt7915_mcu_set_icap(struct mt7915_phy *phy, bool enable)
+{
+	struct cfg80211_chan_def *chandef = &phy->mt76->chandef;
+	struct mt7915_dev *dev = phy->dev;
+	struct mt7915_icap_req req = {
+		.enable = cpu_to_le32(enable),
+		.band_idx = cpu_to_le32(phy->mt76->band_idx),
+		.phy_idx = cpu_to_le32(phy->mt76->band_idx),
+	};
+
+	if (enable) {
+		req.node = cpu_to_le32(MT7915_ICAP_NODE);
+		req.len = cpu_to_le32(MT7915_ICAP_LEN);
+		req.stop_cycle = cpu_to_le32(MT7915_ICAP_LEN);
+	}
+
+	switch (chandef->width) {
+	case NL80211_CHAN_WIDTH_160:
+		req.bw = cpu_to_le32(ICAP_BW_160);
+		break;
+	case NL80211_CHAN_WIDTH_80P80:
+		req.bw = cpu_to_le32(ICAP_BW_8080);
+		break;
+	case NL80211_CHAN_WIDTH_80:
+		req.bw = cpu_to_le32(ICAP_BW_80);
+		break;
+	case NL80211_CHAN_WIDTH_40:
+		req.bw = cpu_to_le32(ICAP_BW_40);
+		break;
+	default:
+		req.bw = cpu_to_le32(ICAP_BW_20);
+		break;
+	}
+
+	return mt76_mcu_send_msg(&dev->mt76, MCU_EXT_CMD(WIFI_SPECTRUM), &req,
+				 sizeof(req), false);
+}
