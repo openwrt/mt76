@@ -39,7 +39,10 @@ int mt7996_run(struct mt7996_phy *phy)
 	if (ret)
 		goto disable_radio;
 
-	ret = mt7996_mcu_set_thermal_throttling(phy, MT7996_THERMAL_THROTTLE_MAX);
+	/* the thermal core does not repeat a state that it has set before */
+	ret = mt7996_mcu_set_thermal_throttling(phy,
+						MT7996_THERMAL_THROTTLE_MAX -
+						phy->cdev_state);
 	if (ret)
 		goto disable_radio;
 
