@@ -3346,8 +3346,8 @@ void mt7996_mac_update_stats(struct mt7996_phy *phy)
 
 	cnt = mt76_rr(dev, MT_ETBF_RX_FB_CONT(band_idx));
 	mib->tx_bf_rx_fb_bw = FIELD_GET(MT_ETBF_RX_FB_BW, cnt);
-	mib->tx_bf_rx_fb_nc_cnt += FIELD_GET(MT_ETBF_RX_FB_NC, cnt);
-	mib->tx_bf_rx_fb_nr_cnt += FIELD_GET(MT_ETBF_RX_FB_NR, cnt);
+	mib->tx_bf_rx_fb_nc_cnt = FIELD_GET(MT_ETBF_RX_FB_NC, cnt);
+	mib->tx_bf_rx_fb_nr_cnt = FIELD_GET(MT_ETBF_RX_FB_NR, cnt);
 
 	cnt = mt76_rr(dev, MT_MIB_BSCR7(band_idx));
 	mib->tx_bf_fb_trig_cnt += cnt;
