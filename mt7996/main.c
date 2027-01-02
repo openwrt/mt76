@@ -4679,7 +4679,8 @@ mt7996_net_fill_forward_path(struct ieee80211_hw *hw,
 		path->mtk_wdma.wdma_idx = link->mt76.band_idx;
 	path->mtk_wdma.bss = link->mt76.idx;
 	path->mtk_wdma.queue = 0;
-	path->mtk_wdma.wcid = msta_link->wcid.idx;
+	/* as mt7996_tx_prepare_skb() does for the frames of the host */
+	path->mtk_wdma.wcid = mt7996_get_tx_wcid(&msta_link->wcid)->idx;
 
 	if (ieee80211_hw_check(hw, SUPPORTS_AMSDU_IN_AMPDU) &&
 	    mtk_wed_is_amsdu_supported(wed))
