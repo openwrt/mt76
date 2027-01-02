@@ -1551,6 +1551,16 @@ mt7996_link_info_changed(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 	if (changed & (BSS_CHANGED_QOS | BSS_CHANGED_BEACON_ENABLED))
 		mt7996_mcu_set_tx(dev, vif, info);
 
+	/* mac80211 does not repeat these two when it replays its state after a
+	 * restart, but the BSS starts to send its beacon again
+	 */
+	if (changed & BSS_CHANGED_BEACON_ENABLED && info->enable_beacon) {
+		if (info->he_obss_pd.enable)
+			changed |= BSS_CHANGED_HE_OBSS_PD;
+		if (info->he_bss_color.enabled)
+			changed |= BSS_CHANGED_HE_BSS_COLOR;
+	}
+
 	if (changed & BSS_CHANGED_HE_OBSS_PD)
 		mt7996_mcu_add_obss_spr(phy, link, &info->he_obss_pd);
 
