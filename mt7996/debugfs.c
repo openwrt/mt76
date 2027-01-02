@@ -624,7 +624,8 @@ mt7996_txbf_stat_read_phy(struct mt7996_phy *phy, struct seq_file *s)
 		   mib->tx_bf_rx_fb_ht_cnt);
 
 	seq_printf(s, "%s, NC: %d, NR: %d\n",
-		   bw[mib->tx_bf_rx_fb_bw],
+		   mib->tx_bf_rx_fb_bw < ARRAY_SIZE(bw) ?
+		   bw[mib->tx_bf_rx_fb_bw] : "unknown",
 		   mib->tx_bf_rx_fb_nc_cnt,
 		   mib->tx_bf_rx_fb_nr_cnt);
 

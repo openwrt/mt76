@@ -39,7 +39,10 @@ int mt7996_run(struct mt7996_phy *phy)
 	if (ret)
 		goto disable_radio;
 
-	ret = mt7996_mcu_set_thermal_throttling(phy, MT7996_THERMAL_THROTTLE_MAX);
+	/* the thermal core does not repeat a state that it has set before */
+	ret = mt7996_mcu_set_thermal_throttling(phy,
+						MT7996_THERMAL_THROTTLE_MAX -
+						phy->cdev_state);
 	if (ret)
 		goto disable_radio;
 
@@ -1547,6 +1550,16 @@ mt7996_link_info_changed(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 	/* ensure that enable txcmd_mode after bss_info */
 	if (changed & (BSS_CHANGED_QOS | BSS_CHANGED_BEACON_ENABLED))
 		mt7996_mcu_set_tx(dev, vif, info);
+
+	/* mac80211 does not repeat these two when it replays its state after a
+	 * restart, but the BSS starts to send its beacon again
+	 */
+	if (changed & BSS_CHANGED_BEACON_ENABLED && info->enable_beacon) {
+		if (info->he_obss_pd.enable)
+			changed |= BSS_CHANGED_HE_OBSS_PD;
+		if (info->he_bss_color.enabled)
+			changed |= BSS_CHANGED_HE_BSS_COLOR;
+	}
 
 	if (changed & BSS_CHANGED_HE_OBSS_PD)
 		mt7996_mcu_add_obss_spr(phy, link, &info->he_obss_pd);
@@ -4666,7 +4679,8 @@ mt7996_net_fill_forward_path(struct ieee80211_hw *hw,
 		path->mtk_wdma.wdma_idx = link->mt76.band_idx;
 	path->mtk_wdma.bss = link->mt76.idx;
 	path->mtk_wdma.queue = 0;
-	path->mtk_wdma.wcid = msta_link->wcid.idx;
+	/* as mt7996_tx_prepare_skb() does for the frames of the host */
+	path->mtk_wdma.wcid = mt7996_get_tx_wcid(&msta_link->wcid)->idx;
 
 	if (ieee80211_hw_check(hw, SUPPORTS_AMSDU_IN_AMPDU) &&
 	    mtk_wed_is_amsdu_supported(wed))

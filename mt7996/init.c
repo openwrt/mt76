@@ -1698,8 +1698,12 @@ mt7996_init_eht_caps(struct mt7996_phy *phy, enum nl80211_band band,
 
 	eht_cap_elem->phy_cap_info[0] =
 		IEEE80211_EHT_PHY_CAP0_NDP_4_EHT_LFT_32_GI |
-		IEEE80211_EHT_PHY_CAP0_SU_BEAMFORMER |
 		IEEE80211_EHT_PHY_CAP0_SU_BEAMFORMEE;
+
+	/* as for HE, a single antenna can't form a beam */
+	if (sts > 1)
+		eht_cap_elem->phy_cap_info[0] |=
+			IEEE80211_EHT_PHY_CAP0_SU_BEAMFORMER;
 
 	/* Set the maximum capability regardless of the antenna configuration. */
 	val = is_mt7992(phy->mt76->dev) ? 4 : 3;
