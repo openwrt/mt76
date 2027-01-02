@@ -883,6 +883,8 @@ mt7996_wm_excp_log_set(struct mt7996_dev *dev, bool enable)
 	}
 }
 
+static_assert(offsetof(struct mt7996_dev, mt76) == 0);
+
 static inline struct mt7996_dev *
 mt7996_hw_dev(struct ieee80211_hw *hw)
 {
