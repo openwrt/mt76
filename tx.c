@@ -1210,6 +1210,14 @@ mt76_token_release(struct mt76_dev *dev, int token, bool *wake)
 {
 	struct mt76_txwi_cache *txwi;
 
+	/* IDs below token_start belong to the NPU, so the IDR never has them.
+	 * Look at the queues only if they are blocked: after a reset, no host
+	 * token may be left to wake them.
+	 */
+	if (token < dev->token_start &&
+	    !(wake && READ_ONCE(dev->phy.q_tx[0]->blocked)))
+		return NULL;
+
 	spin_lock_bh(&dev->token_lock);
 
 	txwi = idr_remove(&dev->token, token);
