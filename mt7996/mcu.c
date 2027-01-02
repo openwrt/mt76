@@ -9846,6 +9846,7 @@ int mt7996_mcu_set_txbf(struct mt7996_dev *dev, u8 action)
 		break;
 	}
 	default:
+		dev_kfree_skb(skb);
 		return -EINVAL;
 	}
 
