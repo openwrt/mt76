@@ -3000,15 +3000,18 @@ void mt7996_mac_reset_work(struct work_struct *work)
 
 		mt7996_mac_full_reset(dev);
 
+		/* Before the interrupts: a crash of the new firmware sets both
+		 * again, and must not be taken for the one that was handled.
+		 */
+		dev->recovery.state = MT_MCU_CMD_NORMAL_STATE;
+		dev->recovery.restart = false;
+
 		/* enable mcu irq */
 		mt7996_irq_enable(dev, MT_INT_MCU_CMD);
 		mt7996_irq_disable(dev, 0);
 
 		/* enable WA/WM WDT */
 		mt76_set(dev, MT_WFDMA0_MCU_HOST_INT_ENA, MT_MCU_CMD_WDT_MASK);
-
-		dev->recovery.state = MT_MCU_CMD_NORMAL_STATE;
-		dev->recovery.restart = false;
 		return;
 	}
 
